@@ -1,0 +1,7 @@
+{
+  "wheel": "h5py-3.11.0-cp310-cp310-manylinux_2_17_x86_64.manylinux2014_x86_64.whl",
+  "sha256": "77b19a40788e3e362b54af4dcf9e6fde59ca016db2c61360aa30b47c7b7cef00",
+  "python": "CPython3.10",
+  "platform": "manylinux2014_x86_64",
+  "dependency_install": "--no-deps; preserve image numpy1.26.4 and torch2.4.0"
+}

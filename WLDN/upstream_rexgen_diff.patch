@@ -1,0 +1,1041 @@
+Only in <DATA_ROOT>/2dto2d/benchmark/WLDN_coley/rexgen_direct/rexgen_direct/core_wln_global: directcorefinder.py
+diff -ru -x __pycache__ -x .git <DATA_ROOT>/2dto2d/benchmark/WLDN_coley/rexgen_direct/rexgen_direct/core_wln_global/ioutils_direct.py <DATA_ROOT>/2dto2d/benchmark/WLDN_coley/runtime-qmer-20261126/rexgen_direct/core_wln_global/ioutils_direct.py
+--- <DATA_ROOT>/2dto2d/benchmark/WLDN_coley/rexgen_direct/rexgen_direct/core_wln_global/ioutils_direct.py	2026-11-26 08:21:59.081719200 +0000
++++ <DATA_ROOT>/2dto2d/benchmark/WLDN_coley/runtime-qmer-20261126/rexgen_direct/core_wln_global/ioutils_direct.py	2026-11-26 08:51:15.716593945 +0000
+@@ -1,3 +1,4 @@
++from rexgen_direct.smiles import parse_smiles
+ import rdkit.Chem as Chem
+ from .mol_graph import bond_fdim, bond_features
+ import numpy as np
+@@ -15,11 +16,11 @@
+     '''
+     comp = {}
+     for i, s in enumerate(r.split('.')):
+-        mol = Chem.MolFromSmiles(s)
++        mol = parse_smiles(s)
+         for atom in mol.GetAtoms():
+             comp[atom.GetIntProp('molAtomMapNumber') - 1] = i
+     n_comp = len(r.split('.'))
+-    rmol = Chem.MolFromSmiles(r)
++    rmol = parse_smiles(r)
+     n_atoms = rmol.GetNumAtoms()
+     bond_map = {}
+     for bond in rmol.GetBonds():
+@@ -49,7 +50,7 @@
+ bo_to_index  = {0.0: 0, 1:1, 2:2, 3:3, 1.5:4}
+ nbos = len(bo_to_index)
+ def get_bond_label(r, edits, max_natoms):
+-    rmol = Chem.MolFromSmiles(r)
++    rmol = parse_smiles(r)
+     n_atoms = rmol.GetNumAtoms()
+     rmap = np.zeros((max_natoms, max_natoms, nbos))
+     
+@@ -78,7 +79,7 @@
+     mol_list = []
+     max_natoms = 0
+     for r,e in re_list:
+-        rmol = Chem.MolFromSmiles(r)
++        rmol = parse_smiles(r)
+         mol_list.append((r,e))
+         if rmol.GetNumAtoms() > max_natoms:
+             max_natoms = rmol.GetNumAtoms()
+@@ -95,7 +96,7 @@
+ def get_feature_batch(r_list):
+     max_natoms = 0
+     for r in r_list:
+-        rmol = Chem.MolFromSmiles(r)
++        rmol = parse_smiles(r)
+         if rmol.GetNumAtoms() > max_natoms:
+             max_natoms = rmol.GetNumAtoms()
+ 
+Only in <DATA_ROOT>/2dto2d/benchmark/WLDN_coley/rexgen_direct/rexgen_direct/core_wln_global: model-300-3-direct
+diff -ru -x __pycache__ -x .git <DATA_ROOT>/2dto2d/benchmark/WLDN_coley/rexgen_direct/rexgen_direct/core_wln_global/models.py <DATA_ROOT>/2dto2d/benchmark/WLDN_coley/runtime-qmer-20261126/rexgen_direct/core_wln_global/models.py
+--- <DATA_ROOT>/2dto2d/benchmark/WLDN_coley/rexgen_direct/rexgen_direct/core_wln_global/models.py	2026-11-26 08:24:28.285224853 +0000
++++ <DATA_ROOT>/2dto2d/benchmark/WLDN_coley/runtime-qmer-20261126/rexgen_direct/core_wln_global/models.py	2026-11-26 08:51:15.659766941 +0000
+@@ -1,4 +1,5 @@
+-import tensorflow as tf
++import tensorflow.compat.v1 as tf
++tf.disable_v2_behavior()
+ from .mol_graph import max_nb
+ from .nn import *
+ 
+diff -ru -x __pycache__ -x .git <DATA_ROOT>/2dto2d/benchmark/WLDN_coley/rexgen_direct/rexgen_direct/core_wln_global/mol_graph.py <DATA_ROOT>/2dto2d/benchmark/WLDN_coley/runtime-qmer-20261126/rexgen_direct/core_wln_global/mol_graph.py
+--- <DATA_ROOT>/2dto2d/benchmark/WLDN_coley/rexgen_direct/rexgen_direct/core_wln_global/mol_graph.py	2026-11-26 08:24:28.286726000 +0000
++++ <DATA_ROOT>/2dto2d/benchmark/WLDN_coley/runtime-qmer-20261126/rexgen_direct/core_wln_global/mol_graph.py	2026-11-26 08:51:15.676728000 +0000
+@@ -1,3 +1,4 @@
++from rexgen_direct.smiles import parse_smiles
+ import rdkit
+ import rdkit.Chem as Chem
+ import numpy as np
+@@ -24,7 +25,7 @@
+     return np.array([bt == Chem.rdchem.BondType.SINGLE, bt == Chem.rdchem.BondType.DOUBLE, bt == Chem.rdchem.BondType.TRIPLE, bt == Chem.rdchem.BondType.AROMATIC, bond.GetIsConjugated(), bond.IsInRing()], dtype=np.float32)
+ 
+ def smiles2graph(smiles, idxfunc=lambda x:x.GetIdx()):
+-    mol = Chem.MolFromSmiles(smiles)
++    mol = parse_smiles(smiles)
+     if not mol:
+         raise ValueError("Could not parse smiles string:", smiles)
+ 
+diff -ru -x __pycache__ -x .git <DATA_ROOT>/2dto2d/benchmark/WLDN_coley/rexgen_direct/rexgen_direct/core_wln_global/mol_graph_rich.py <DATA_ROOT>/2dto2d/benchmark/WLDN_coley/runtime-qmer-20261126/rexgen_direct/core_wln_global/mol_graph_rich.py
+--- <DATA_ROOT>/2dto2d/benchmark/WLDN_coley/rexgen_direct/rexgen_direct/core_wln_global/mol_graph_rich.py	2026-11-26 08:24:28.289301000 +0000
++++ <DATA_ROOT>/2dto2d/benchmark/WLDN_coley/runtime-qmer-20261126/rexgen_direct/core_wln_global/mol_graph_rich.py	2026-11-26 08:51:15.713862000 +0000
+@@ -1,3 +1,4 @@
++from rexgen_direct.smiles import parse_smiles
+ import rdkit
+ import rdkit.Chem as Chem
+ import numpy as np
+@@ -67,7 +68,7 @@
+                      bond.GetIsConjugated(), bond.IsInRing()], dtype=np.float32)
+ 
+ def smiles2graph(smiles, idxfunc=lambda x:x.GetIdx()):
+-    mol = Chem.MolFromSmiles(smiles)
++    mol = parse_smiles(smiles)
+     if not mol:
+         raise ValueError("Could not parse smiles string:", smiles)
+ 
+@@ -144,7 +145,7 @@
+     fatom_list, fbond_list, gatom_list, gbond_list, nb_list = zip(*res)
+     return pack2D(fatom_list), pack2D(fbond_list), pack2D_withidx(gatom_list), pack2D_withidx(gbond_list), pack1D(nb_list), get_mask(fatom_list)
+ 
+-m = Chem.MolFromSmiles('CC')
++m = parse_smiles('CC')
+ assignProperties(m)
+ atom = m.GetAtoms()[0]
+ bond = m.GetBonds()[0]
+diff -ru -x __pycache__ -x .git <DATA_ROOT>/2dto2d/benchmark/WLDN_coley/rexgen_direct/rexgen_direct/core_wln_global/nn.py <DATA_ROOT>/2dto2d/benchmark/WLDN_coley/runtime-qmer-20261126/rexgen_direct/core_wln_global/nn.py
+--- <DATA_ROOT>/2dto2d/benchmark/WLDN_coley/rexgen_direct/rexgen_direct/core_wln_global/nn.py	2026-11-26 08:24:28.291889326 +0000
++++ <DATA_ROOT>/2dto2d/benchmark/WLDN_coley/runtime-qmer-20261126/rexgen_direct/core_wln_global/nn.py	2026-11-26 08:51:15.657078633 +0000
+@@ -1,5 +1,6 @@
+ import numpy as np
+-import tensorflow as tf
++import tensorflow.compat.v1 as tf
++tf.disable_v2_behavior()
+ import math
+ 
+ def linear(input_, output_size, scope, reuse=False, init_bias=0.0):
+diff -ru -x __pycache__ -x .git <DATA_ROOT>/2dto2d/benchmark/WLDN_coley/rexgen_direct/rexgen_direct/core_wln_global/nntest_direct.py <DATA_ROOT>/2dto2d/benchmark/WLDN_coley/runtime-qmer-20261126/rexgen_direct/core_wln_global/nntest_direct.py
+--- <DATA_ROOT>/2dto2d/benchmark/WLDN_coley/rexgen_direct/rexgen_direct/core_wln_global/nntest_direct.py	2026-11-26 08:24:28.293033000 +0000
++++ <DATA_ROOT>/2dto2d/benchmark/WLDN_coley/runtime-qmer-20261126/rexgen_direct/core_wln_global/nntest_direct.py	2026-11-26 08:51:15.757378000 +0000
+@@ -1,5 +1,7 @@
+ from __future__ import print_function
+-import tensorflow as tf
++from rexgen_direct.smiles import parse_smiles
++import tensorflow.compat.v1 as tf
++tf.disable_v2_behavior()
+ from .nn import linearND, linear
+ from .models import *
+ from .ioutils_direct import *
+@@ -101,10 +103,11 @@
+ score = linearND(pair_hidden, 5, scope="scores")
+ score = tf.reshape(score, [batch_size, -1])
+ bmask = tf.to_float(tf.equal(label, INVALID_BOND)) * 10000
+-topk_scores, topk = tf.nn.top_k(score - bmask, k=NK3)
++topk_scores, topk = tf.nn.top_k(score - bmask, k=tf.minimum(NK3, tf.shape(score)[1]))
+ label_dim = tf.shape(label)[1]
+ 
+ tf.global_variables_initializer().run(session=session)
++from functools import reduce
+ size_func = lambda v: reduce(lambda x, y: x*y, v.get_shape().as_list())
+ n = sum(size_func(v) for v in tf.trainable_variables())
+ if opts.verbose:
+@@ -123,7 +126,7 @@
+ sys.stderr.flush()
+ 
+ queue = Queue()
+-def read_data(path, coord):
++def read_data(path):
+     data = []
+     with open(path, 'r') as f:
+         for line in f:
+@@ -133,6 +136,7 @@
+         print('Data length: {}'.format(len(data)))
+ 
+     for it in range(0, len(data), batch_size):
++        count_in_batch = min(batch_size, len(data) - it)
+         src_batch, edit_batch = [], []; all_ratoms = []; all_rbonds = []; react_batch = []
+         for i in range(batch_size):
+             react,_,p = data[it][0].split('>')
+@@ -142,16 +146,16 @@
+             react_batch.append(react)
+             it = (it + 1) % len(data)
+ 
+-            pmol = Chem.MolFromSmiles(p)
+-            patoms = set([atom.GetAtomMapNum() for atom in pmol.GetAtoms()])
+-            mapnum = max(patoms) + 1
++            patoms = set() if opts.hard else {
++                atom.GetAtomMapNum() for atom in parse_smiles(p).GetAtoms()
++            }
+ 
+             # ratoms, rbonds keep track of what parts of the reactant molecules are involved in the reaction
+             ratoms = []; rbonds = []
+             new_mapnums = False
+             react_new = []
+             for x in react.split('.'):
+-                xmol = Chem.MolFromSmiles(x)
++                xmol = parse_smiles(x)
+                 xatoms = [atom.GetAtomMapNum() for atom in xmol.GetAtoms()]
+                 if len(set(xatoms) & patoms) > 0 or opts.hard:
+                     ratoms.extend(xatoms)
+@@ -167,110 +171,83 @@
+         cur_bin, cur_label, sp_label = get_all_batch(zip(src_batch, edit_batch))
+         feed_map = {x:y for x,y in zip(_src_holder, src_tuple)}
+         feed_map.update({_label:cur_label, _binary:cur_bin})
+-        if detailed:
+-            queue.put((sp_label, all_ratoms, all_rbonds, edit_batch, react_batch))
+-        else:
+-            queue.put((sp_label, all_ratoms, all_rbonds, edit_batch))
+         session.run(enqueue, feed_dict=feed_map)
++        yield count_in_batch, sp_label, all_ratoms, all_rbonds, react_batch
+ 
+-    if detailed:
+-        queue.put((None, None, None, None, None))
+-    else:
+-        queue.put((None, None, None, None))
+-
+-# Start data processing thread
+-coord = tf.train.Coordinator()
+-t = threading.Thread(target=read_data, args=(opts.train_path, coord))
+-t.start()
+-
++seen = 0
+ it, sum_acc, sum_err = 0, 0.0, 0.0
+ accNK = 0.; accNK0 = 0.; accNK1 = 0.; accNK2 = 0.; accNK3 = 0.
+ bo_to_index  = {0.0: 0, 1.0:1, 2.0:2, 3.0:3, 1.5:4}
+-bindex_to_o = {val:key for key, val in bo_to_index.iteritems()}
++bindex_to_o = {val:key for key, val in bo_to_index.items()}
+ nbos = len(bo_to_index)
+-try:
+-    while not coord.should_stop():
+-        if detailed:
+-            (sp_label, all_ratoms, all_rbonds, edit_batch, react_batch) = queue.get(20)
+-        else:
+-            (sp_label, all_ratoms, all_rbonds, edit_batch) = queue.get(20)
+-        if sp_label is None:
+-            break # done
+-
+-        if detailed:
+-            cur_topk, cur_sco, cur_dim = session.run([topk, topk_scores, label_dim])
+-        else:
+-            cur_topk, cur_dim = session.run([topk, label_dim])
+-        cur_dim = int(math.sqrt(cur_dim/5)) # important! get num atoms
+-
+-        for i in range(batch_size):
+-            ratoms = all_ratoms[i]
+-            rbonds = all_rbonds[i]
+-            pre = 0
+-
+-            # Keep track of different accuracies
+-            for j in range(NK):
+-                if cur_topk[i, j] in sp_label[i]:
+-                    pre += 1
+-            if len(sp_label[i]) == pre: accNK += 1
+-            pre = 0
+-            for j in range(NK0):
+-                if cur_topk[i, j] in sp_label[i]:
+-                    pre += 1
+-            if len(sp_label[i]) == pre: accNK0 += 1
+-            pre = 0
+-            for j in range(NK1):
+-                if cur_topk[i, j] in sp_label[i]:
+-                    pre += 1
+-            if len(sp_label[i]) == pre: accNK1 += 1
+-            pre = 0
+-            for j in range(NK2):
+-                if cur_topk[i, j] in sp_label[i]:
+-                    pre += 1
+-            if len(sp_label[i]) == pre: accNK2 += 1
+-            pre = 0
+-            for j in range(NK3):
+-                if cur_topk[i, j] in sp_label[i]:
+-                    pre += 1
+-            if len(sp_label[i]) == pre: accNK3 += 1
+-
+-            if opts.verbose:
+-                if detailed:
+-                    print("{}".format(react_batch[i]), end=' ')
+-                for j in range(NK3):
+-                    k = cur_topk[i,j] # index that must be converted to (x, y, t) tuple
+-                    bindex = k % nbos
+-                    y = ((k - bindex) / nbos) % cur_dim + 1
+-                    x = (k - bindex - (y-1) * nbos) / cur_dim / nbos + 1
+-                    bo = bindex_to_o[bindex]
+-                    # Only allow atoms from reacting molecules to be part of the prediction,
+-                    # for consistency with Schwaller et al. seq2seq evaluation
+-                    if x < y and x in ratoms and y in ratoms and (x, y, bo) not in rbonds:
+-                        print("{}-{}-{:.1f}".format(x, y, bo), end=' ')
+-                        if detailed: # include actual score of prediction
+-                            print("{:.3f}".format(cur_sco[i, j]), end=' ')
+-                print('') # new line
+-
+-        it += 1
+-        if it % 5 == 0:
+-            tot_samples = batch_size * it
+-            sys.stderr.write('After seeing {}, acc@{}: {:.3f}, acc@{}: {:.3f}, acc@{}: {:.3f}, acc@{}: {:.3f}, acc@{}: {:.3f}\n'.format(
+-                tot_samples, NK, accNK/tot_samples, NK0, accNK0/tot_samples, NK1, accNK1/tot_samples, NK2, accNK2/tot_samples, NK3, accNK3/tot_samples,
+-            ))
+-            sys.stderr.flush()
++for valid, sp_label, all_ratoms, all_rbonds, react_batch in read_data(opts.train_path):
++    seen += valid
++    if detailed:
++        cur_topk, cur_sco, cur_dim = session.run([topk, topk_scores, label_dim])
++    else:
++        cur_topk, cur_dim = session.run([topk, label_dim])
++    cur_dim = int(math.sqrt(cur_dim/5)) # important! get num atoms
+ 
+-except Exception as e:
+-    sys.stderr.write(e)
+-    if not opts.verbose:
+-        print(e)
+-    coord.request_stop(e)
+-finally:
+-    tot_samples = batch_size * it
+-    if tot_samples > 0:
+-        sys.stderr.write(
+-            'After seeing {}, acc@{}: {:.3f}, acc@{}: {:.3f}, acc@{}: {:.3f}, acc@{}: {:.3f}, acc@{}: {:.3f}\n'.format(
+-                tot_samples, NK, accNK/tot_samples, NK0, accNK0/tot_samples, NK1, accNK1/tot_samples, NK2, accNK2/tot_samples, NK3, accNK3/tot_samples,
++    for i in range(valid):
++        ratoms = all_ratoms[i]
++        rbonds = all_rbonds[i]
++        pre = 0
++
++        # Keep track of different accuracies
++        for j in range(min(NK, cur_topk.shape[1])):
++            if cur_topk[i, j] in sp_label[i]:
++                pre += 1
++        if len(sp_label[i]) == pre: accNK += 1
++        pre = 0
++        for j in range(min(NK0, cur_topk.shape[1])):
++            if cur_topk[i, j] in sp_label[i]:
++                pre += 1
++        if len(sp_label[i]) == pre: accNK0 += 1
++        pre = 0
++        for j in range(min(NK1, cur_topk.shape[1])):
++            if cur_topk[i, j] in sp_label[i]:
++                pre += 1
++        if len(sp_label[i]) == pre: accNK1 += 1
++        pre = 0
++        for j in range(min(NK2, cur_topk.shape[1])):
++            if cur_topk[i, j] in sp_label[i]:
++                pre += 1
++        if len(sp_label[i]) == pre: accNK2 += 1
++        pre = 0
++        for j in range(min(NK3, cur_topk.shape[1])):
++            if cur_topk[i, j] in sp_label[i]:
++                pre += 1
++        if len(sp_label[i]) == pre: accNK3 += 1
++
++        if opts.verbose:
++            if detailed:
++                print("{}".format(react_batch[i]), end=' ')
++            for j in range(min(NK3, cur_topk.shape[1])):
++                k = cur_topk[i,j] # index that must be converted to (x, y, t) tuple
++                bindex = k % nbos
++                y = ((k - bindex) // nbos) % cur_dim + 1
++                x = (k - bindex - (y-1) * nbos) // cur_dim // nbos + 1
++                bo = bindex_to_o[bindex]
++                # Only allow atoms from reacting molecules to be part of the prediction,
++                # for consistency with Schwaller et al. seq2seq evaluation
++                if x < y and x in ratoms and y in ratoms and (x, y, bo) not in rbonds:
++                    print("{}-{}-{:.1f}".format(x, y, bo), end=' ')
++                    if detailed: # include actual score of prediction
++                        print("{:.3f}".format(cur_sco[i, j]), end=' ')
++            print('') # new line
++
++    it += 1
++    if it % 5 == 0:
++        tot_samples = seen
++        sys.stderr.write('After seeing {}, acc@{}: {:.3f}, acc@{}: {:.3f}, acc@{}: {:.3f}, acc@{}: {:.3f}, acc@{}: {:.3f}\n'.format(
++            tot_samples, NK, accNK/tot_samples, NK0, accNK0/tot_samples, NK1, accNK1/tot_samples, NK2, accNK2/tot_samples, NK3, accNK3/tot_samples,
+         ))
+         sys.stderr.flush()
+-    coord.request_stop()
+-    coord.join([t])
++
++tot_samples = seen
++if tot_samples > 0:
++    sys.stderr.write(
++        'After seeing {}, acc@{}: {:.3f}, acc@{}: {:.3f}, acc@{}: {:.3f}, acc@{}: {:.3f}, acc@{}: {:.3f}\n'.format(
++            tot_samples, NK, accNK/tot_samples, NK0, accNK0/tot_samples, NK1, accNK1/tot_samples, NK2, accNK2/tot_samples, NK3, accNK3/tot_samples,
++    ))
++    sys.stderr.flush()
+diff -ru -x __pycache__ -x .git <DATA_ROOT>/2dto2d/benchmark/WLDN_coley/rexgen_direct/rexgen_direct/core_wln_global/nntrain_direct.py <DATA_ROOT>/2dto2d/benchmark/WLDN_coley/runtime-qmer-20261126/rexgen_direct/core_wln_global/nntrain_direct.py
+--- <DATA_ROOT>/2dto2d/benchmark/WLDN_coley/rexgen_direct/rexgen_direct/core_wln_global/nntrain_direct.py	2026-11-26 08:24:28.294609000 +0000
++++ <DATA_ROOT>/2dto2d/benchmark/WLDN_coley/runtime-qmer-20261126/rexgen_direct/core_wln_global/nntrain_direct.py	2026-11-26 08:51:15.740237000 +0000
+@@ -1,5 +1,6 @@
+ from __future__ import print_function
+-import tensorflow as tf
++import tensorflow.compat.v1 as tf
++tf.disable_v2_behavior()
+ from .nn import linearND, linear
+ from .mol_graph import atom_fdim as adim, bond_fdim as bdim, max_nb, smiles2graph_list as _s2g
+ from .models import *
+@@ -30,7 +31,11 @@
+ parser.add_option("-d", "--depth", dest="depth", default=1)
+ parser.add_option("-l", "--max_norm", dest="max_norm", default=5.0)
+ parser.add_option("-r", "--rich", dest="rich_feat", default=False)
++parser.add_option("--steps", type="int", default=140000)
+ opts,args = parser.parse_args()
++if opts.steps < 1:
++    parser.error("--steps must be positive")
++
+ 
+ batch_size = int(opts.batch_size)
+ hidden_size = int(opts.hidden_size)
+@@ -107,11 +112,11 @@
+ 
+ # Mask existing/invalid bonds before taking topk predictions
+ bmask = tf.to_float(tf.equal(label, INVALID_BOND)) * 10000
+-_, topk = tf.nn.top_k(score - bmask, k=NK)
++_, topk = tf.nn.top_k(score - bmask, k=tf.minimum(NK, tf.shape(score)[1]))
+ flat_score = tf.reshape(score, [-1])
+ 
+ # Train with categorical crossentropy
+-loss = tf.nn.sigmoid_cross_entropy_with_logits(flat_score, tf.to_float(flat_label))
++loss = tf.nn.sigmoid_cross_entropy_with_logits(logits=flat_score, labels=tf.to_float(flat_label))
+ loss = tf.reduce_sum(loss * bond_mask)
+ 
+ # Use Adam with clipped gradients
+@@ -126,6 +131,7 @@
+ backprop = optimizer.apply_gradients(grads_and_vars)
+ 
+ tf.global_variables_initializer().run(session=session)
++from functools import reduce
+ size_func = lambda v: reduce(lambda x, y: x*y, v.get_shape().as_list())
+ n = sum(size_func(v) for v in tf.trainable_variables())
+ print("Model size: %dK" % (n/1000,))
+@@ -140,7 +146,7 @@
+             c += 1
+     return c
+ 
+-def read_data(path, coord):
++def read_data(path):
+     '''Process data from a text file; bin by number of heavy atoms
+     since that will determine the input sizes in each batch'''
+     bucket_size = [10,20,30,40,50,60,80,100,120,150]
+@@ -178,50 +184,40 @@
+         cur_bin, cur_label, sp_label = get_all_batch(zip(src_batch, edit_batch))
+         feed_map = {x:y for x,y in zip(_src_holder, src_tuple)}
+         feed_map.update({_label:cur_label, _binary:cur_bin})
+-        session.run(enqueue, feed_dict=feed_map)
+-        queue.put(sp_label)
+-
+-    coord.request_stop()
+-
+-coord = tf.train.Coordinator()
+-t = threading.Thread(target=read_data, args=(opts.train_path, coord))
+-t.start()
++        yield feed_map, sp_label
+ 
++batches = read_data(opts.train_path)
+ saver = tf.train.Saver(max_to_keep=None)
+ it, sum_acc, sum_err, sum_gnorm = 0, 0.0, 0.0, 0.0
+ lr = 0.001
+-try:
+-    while not coord.should_stop():
+-        it += 1
+-        # Run one minibatch
+-        _, cur_topk, pnorm, gnorm = session.run([backprop, topk, param_norm, grad_norm], feed_dict={_lr:lr})
+-        sp_label = queue.get()
+-        # Get performance
+-        for i in range(batch_size):
+-            pre = 0
+-            for j in range(NK):
+-                if cur_topk[i,j] in sp_label[i]:
+-                    pre += 1
+-            if len(sp_label[i]) == pre: sum_err += 1
+-            pre = 0
+-            for j in range(NK0):
+-                if cur_topk[i,j] in sp_label[i]:
+-                    pre += 1
+-            if len(sp_label[i]) == pre: sum_acc += 1
+-        sum_gnorm += gnorm
+-
+-        if it % 50 == 0:
+-            print("Acc@10: %.4f, Acc@20: %.4f, Param Norm: %.2f, Grad Norm: %.2f" % (sum_acc / (50 * batch_size), sum_err / (50 * batch_size), pnorm, sum_gnorm / 50) )
+-            sys.stdout.flush()
+-            sum_acc, sum_err, sum_gnorm = 0.0, 0.0, 0.0
+-        if it % 10000 == 0:
+-            lr *= 0.9
+-            saver.save(session, opts.save_path + "/model.ckpt", global_step=it)
+-            print("Model Saved!")
+-except Exception as e:
+-    print(e)
+-    coord.request_stop(e)
+-finally:
+-    saver.save(session, opts.save_path + "/model.final")
+-    coord.request_stop()
+-    coord.join([t])
++while it < opts.steps:
++    it += 1
++    feed_map, sp_label = next(batches)
++    session.run(enqueue, feed_dict=feed_map)
++    # Run one minibatch
++    _, cur_topk, pnorm, gnorm = session.run([backprop, topk, param_norm, grad_norm], feed_dict={_lr:lr})
++    # Get performance
++    for i in range(batch_size):
++        pre = 0
++        for j in range(min(NK, cur_topk.shape[1])):
++            if cur_topk[i,j] in sp_label[i]:
++                pre += 1
++        if len(sp_label[i]) == pre: sum_err += 1
++        pre = 0
++        for j in range(min(NK0, cur_topk.shape[1])):
++            if cur_topk[i,j] in sp_label[i]:
++                pre += 1
++        if len(sp_label[i]) == pre: sum_acc += 1
++    sum_gnorm += gnorm
++
++    if it % 50 == 0:
++        print("Acc@10: %.4f, Acc@20: %.4f, Param Norm: %.2f, Grad Norm: %.2f" % (sum_acc / (50 * batch_size), sum_err / (50 * batch_size), pnorm, sum_gnorm / 50) )
++        sys.stdout.flush()
++        sum_acc, sum_err, sum_gnorm = 0.0, 0.0, 0.0
++    if it % 10000 == 0:
++        lr *= 0.9
++        saver.save(session, opts.save_path + "/model.ckpt", global_step=it)
++        print("Model Saved!")
++saver.save(session, opts.save_path + "/model.ckpt", global_step=it)
++print("Saved checkpoint at", it, flush=True)
++session.close()
+Only in <DATA_ROOT>/2dto2d/benchmark/WLDN_coley/rexgen_direct/rexgen_direct/core_wln_global: notes.txt
+Only in <DATA_ROOT>/2dto2d/benchmark/WLDN_coley/rexgen_direct/rexgen_direct: data
+Only in <DATA_ROOT>/2dto2d/benchmark/WLDN_coley/runtime-qmer-20261126/rexgen_direct: qmer_settings.py
+Only in <DATA_ROOT>/2dto2d/benchmark/WLDN_coley/rexgen_direct/rexgen_direct/rank_diff_wln: count_num_candidates.py
+Only in <DATA_ROOT>/2dto2d/benchmark/WLDN_coley/rexgen_direct/rexgen_direct/rank_diff_wln: directcandranker.py
+Only in <DATA_ROOT>/2dto2d/benchmark/WLDN_coley/rexgen_direct/rexgen_direct/rank_diff_wln: edit_mol_direct.py
+diff -ru -x __pycache__ -x .git <DATA_ROOT>/2dto2d/benchmark/WLDN_coley/rexgen_direct/rexgen_direct/rank_diff_wln/edit_mol_direct_useScores.py <DATA_ROOT>/2dto2d/benchmark/WLDN_coley/runtime-qmer-20261126/rexgen_direct/rank_diff_wln/edit_mol_direct_useScores.py
+--- <DATA_ROOT>/2dto2d/benchmark/WLDN_coley/rexgen_direct/rexgen_direct/rank_diff_wln/edit_mol_direct_useScores.py	2026-11-26 08:24:28.565879365 +0000
++++ <DATA_ROOT>/2dto2d/benchmark/WLDN_coley/runtime-qmer-20261126/rexgen_direct/rank_diff_wln/edit_mol_direct_useScores.py	2026-11-26 08:51:15.786240816 +0000
+@@ -1,3 +1,4 @@
++from rexgen_direct.smiles import parse_smiles
+ import rdkit
+ from rdkit import Chem
+ from optparse import OptionParser
+@@ -46,7 +47,7 @@
+     pred_list = pred_smiles.split('.')
+     pred_mols = []
+     for pred_smiles in pred_list:
+-        mol = Chem.MolFromSmiles(pred_smiles)
++        mol = parse_smiles(pred_smiles)
+         if mol is None: continue
+         atom_set = set([atom.GetAtomMapNum() - 1 for atom in mol.GetAtoms()])
+         if len(atom_set & tatoms) == 0:
+Only in <DATA_ROOT>/2dto2d/benchmark/WLDN_coley/rexgen_direct/rexgen_direct/rank_diff_wln: model-core16-500-3-max150-direct-useScores
+diff -ru -x __pycache__ -x .git <DATA_ROOT>/2dto2d/benchmark/WLDN_coley/rexgen_direct/rexgen_direct/rank_diff_wln/models.py <DATA_ROOT>/2dto2d/benchmark/WLDN_coley/runtime-qmer-20261126/rexgen_direct/rank_diff_wln/models.py
+--- <DATA_ROOT>/2dto2d/benchmark/WLDN_coley/rexgen_direct/rexgen_direct/rank_diff_wln/models.py	2026-11-26 08:24:29.248127000 +0000
++++ <DATA_ROOT>/2dto2d/benchmark/WLDN_coley/runtime-qmer-20261126/rexgen_direct/rank_diff_wln/models.py	2026-11-26 08:51:15.772500000 +0000
+@@ -1,6 +1,7 @@
+-import tensorflow as tf
+-from mol_graph_direct_useScores import max_nb
+-from nn import *
++import tensorflow.compat.v1 as tf
++tf.disable_v2_behavior()
++from .mol_graph_direct_useScores import max_nb
++from .nn import *
+ 
+ def rcnn_wl_last(graph_inputs, hidden_size, depth, training=True):
+     input_atom, input_bond, atom_graph, bond_graph, num_nbs = graph_inputs
+Only in <DATA_ROOT>/2dto2d/benchmark/WLDN_coley/rexgen_direct/rexgen_direct/rank_diff_wln: mol_graph_direct.py
+diff -ru -x __pycache__ -x .git <DATA_ROOT>/2dto2d/benchmark/WLDN_coley/rexgen_direct/rexgen_direct/rank_diff_wln/mol_graph_direct_useScores.py <DATA_ROOT>/2dto2d/benchmark/WLDN_coley/runtime-qmer-20261126/rexgen_direct/rank_diff_wln/mol_graph_direct_useScores.py
+--- <DATA_ROOT>/2dto2d/benchmark/WLDN_coley/rexgen_direct/rexgen_direct/rank_diff_wln/mol_graph_direct_useScores.py	2026-11-26 08:24:29.252458867 +0000
++++ <DATA_ROOT>/2dto2d/benchmark/WLDN_coley/runtime-qmer-20261126/rexgen_direct/rank_diff_wln/mol_graph_direct_useScores.py	2026-11-26 08:51:15.782986000 +0000
+@@ -1,8 +1,9 @@
++from rexgen_direct.smiles import DEFAULT_MAX_BOND_EDITS, parse_smiles
+ import rdkit
+ import rdkit.Chem as Chem
+ import numpy as np
+ import random
+-from edit_mol_direct_useScores import get_product_smiles
++from .edit_mol_direct_useScores import get_product_smiles
+ from collections import defaultdict
+ 
+ elem_list = ['C', 'N', 'O', 'S', 'F', 'Si', 'P', 'Cl', 'Br', 'Mg', 'Na', 'Ca', 'Fe', 'As', 'Al', 'I', 'B', 'V', 'K', 'Tl', 'Yb', 'Sb', 'Sn', 'Ag', 'Pd', 'Co', 'Se', 'Ti', 'Zn', 'H', 'Li', 'Ge', 'Cu', 'Au', 'Ni', 'Cd', 'In', 'Mn', 'Zr', 'Cr', 'Pt', 'Hg', 'Pb', 'W', 'Ru', 'Nb', 'Re', 'Te', 'Rh', 'Tc', 'Ba', 'Bi', 'Hf', 'Mo', 'U', 'Sm', 'Os', 'Ir', 'Ce','Gd','Ga','Cs', 'unknown']
+@@ -40,16 +41,16 @@
+     return a
+ 
+ def smiles2graph(rsmiles, psmiles, core_bonds, gold_bonds, cutoff=500,
+-                 idxfunc=lambda x:x.GetIntProp('molAtomMapNumber') - 1, core_size=20, kmax=5, return_found=False,
++                 idxfunc=lambda x:x.GetIntProp('molAtomMapNumber') - 1, core_size=20, kmax=DEFAULT_MAX_BOND_EDITS, return_found=False,
+                  testing=False):
+     '''This is the function that takes reactants, a true product (when defined), and the candidate bonds
+     to generate all of the candidate products according to some bounds on the enumeration'''
+-    mol = Chem.MolFromSmiles(rsmiles)
++    mol = parse_smiles(rsmiles)
+     if not mol:
+         raise ValueError("Could not parse smiles string:", rsmiles)
+ 
+     if not testing:
+-        pmol = Chem.MolFromSmiles(psmiles)
++        pmol = parse_smiles(psmiles)
+         if not pmol:
+             raise ValueError("Could not parse smiles string:",psmiles)
+ 
+@@ -437,7 +438,7 @@
+                     break
+             tot_found_prefilter += found_prefilter
+ 
+-            _, core_configs, found_true = smiles2graph(rsmiles, psmiles, core_bonds, gold_bonds, cutoff=10000, core_size=20, kmax=5, return_found=True)
++            _, core_configs, found_true = smiles2graph(rsmiles, psmiles, core_bonds, gold_bonds, cutoff=10000, core_size=20, kmax=DEFAULT_MAX_BOND_EDITS, return_found=True)
+ 
+             # Add to counter
+             tot += 1
+diff -ru -x __pycache__ -x .git <DATA_ROOT>/2dto2d/benchmark/WLDN_coley/rexgen_direct/rexgen_direct/rank_diff_wln/nn.py <DATA_ROOT>/2dto2d/benchmark/WLDN_coley/runtime-qmer-20261126/rexgen_direct/rank_diff_wln/nn.py
+--- <DATA_ROOT>/2dto2d/benchmark/WLDN_coley/rexgen_direct/rexgen_direct/rank_diff_wln/nn.py	2026-11-26 08:24:29.253511143 +0000
++++ <DATA_ROOT>/2dto2d/benchmark/WLDN_coley/runtime-qmer-20261126/rexgen_direct/rank_diff_wln/nn.py	2026-11-26 08:51:15.764692612 +0000
+@@ -1,5 +1,6 @@
+ import numpy as np
+-import tensorflow as tf
++import tensorflow.compat.v1 as tf
++tf.disable_v2_behavior()
+ import math
+ 
+ def linear(input_, output_size, scope, reuse=False, init_bias=0.0):
+diff -ru -x __pycache__ -x .git <DATA_ROOT>/2dto2d/benchmark/WLDN_coley/rexgen_direct/rexgen_direct/rank_diff_wln/nntest_direct_useScores.py <DATA_ROOT>/2dto2d/benchmark/WLDN_coley/runtime-qmer-20261126/rexgen_direct/rank_diff_wln/nntest_direct_useScores.py
+--- <DATA_ROOT>/2dto2d/benchmark/WLDN_coley/rexgen_direct/rexgen_direct/rank_diff_wln/nntest_direct_useScores.py	2026-11-26 08:24:29.255264000 +0000
++++ <DATA_ROOT>/2dto2d/benchmark/WLDN_coley/runtime-qmer-20261126/rexgen_direct/rank_diff_wln/nntest_direct_useScores.py	2026-11-26 08:51:15.820776000 +0000
+@@ -1,8 +1,10 @@
+ from __future__ import print_function
+-import tensorflow as tf
+-from nn import linearND, linear
+-from mol_graph_direct_useScores import atom_fdim as adim, bond_fdim as bdim, max_nb, smiles2graph, bond_types
+-from models import *
++from rexgen_direct.smiles import parse_smiles
++import tensorflow.compat.v1 as tf
++tf.disable_v2_behavior()
++from .nn import linearND, linear
++from .mol_graph_direct_useScores import atom_fdim as adim, bond_fdim as bdim, max_nb, smiles2graph, bond_types
++from .models import *
+ import math, sys, random
+ from optparse import OptionParser
+ import threading
+@@ -73,61 +75,46 @@
+ 
+ tf.global_variables_initializer().run(session=session)
+ 
++from functools import reduce
+ size_func = lambda v: reduce(lambda x, y: x*y, v.get_shape().as_list())
+ n = sum(size_func(v) for v in tf.trainable_variables())
+ sys.stderr.write("Model size: %dK\n" % (n/1000,))
+ sys.stderr.flush()
+ 
+ queue = Queue()
+-def read_data(coord):
+-    try:
+-        data = []
+-        data_f = open(opts.test_path, 'r')
+-        cand_f = open(opts.cand_path, 'r')
+-
+-        for line in data_f:
+-            r,e = line.strip("\r\n ").split() # reactant smiles, true edits
+-            cand = cand_f.readline() # candidate bond changes from CoreFinder
+-
+-            cand_split = cand.strip("\r\n ").split()
+-            cbonds = []  # list of (x, y, t, v)
+-            for i in range(1, len(cand_split), 2):
+-                x,y,t = cand_split[i].split('-')
+-                x,y = tuple(sorted([int(x) - 1, int(y) - 1]))
+-
+-                # record candidate bond as (atom num, atom num, bond order, likelihood score)
+-                cbonds.append((x,y,float(t),float(cand_split[i+1])))
+-
+-            data.append((r,cbonds))
+-        data_len = len(data)
+-
+-        for it in range(data_len):
+-            reaction, cand_bonds = data[it]
+-            r = reaction.split('>')[0]
+-            ncore = core_size
+-            while True:
+-                src_tuple,conf = smiles2graph(r, None, cand_bonds, None, core_size=ncore, cutoff=MAX_NCAND, testing=True)
+-                if len(conf) <= MAX_NCAND:
+-                    break
+-                ncore -= 1
+-            queue.put((r,conf))
+-            feed_map = {x:y for x,y in zip(_src_holder, src_tuple)}
+-            session.run(enqueue, feed_dict=feed_map)
+-
+-        queue.put((None, None))
+-
+-    except Exception as e:
+-        sys.stderr.write(e)
+-        sys.stderr.flush()
+-
+-    finally:
+-        coord.request_stop()
+-
+-
+-# Start parallel thread to work on processing the data
+-coord = tf.train.Coordinator()
+-data_thread = threading.Thread(target=read_data, args=(coord,))
+-data_thread.start()
++def read_data():
++    data = []
++    data_f = open(opts.test_path, 'r')
++    cand_f = open(opts.cand_path, 'r')
++
++    for line in data_f:
++        r,e = line.strip("\r\n ").split() # reactant smiles, true edits
++        cand = cand_f.readline() # candidate bond changes from CoreFinder
++
++        cand_split = cand.strip("\r\n ").split()
++        cbonds = []  # list of (x, y, t, v)
++        for i in range(1, len(cand_split), 2):
++            x,y,t = cand_split[i].split('-')
++            x,y = tuple(sorted([int(x) - 1, int(y) - 1]))
++
++            # record candidate bond as (atom num, atom num, bond order, likelihood score)
++            cbonds.append((x,y,float(t),float(cand_split[i+1])))
++
++        if not cand_split or cand_split[0] != r.split('>')[0]:
++            raise ValueError("candidate/reactant mismatch at " + r)
++        data.append((r,cbonds))
++    data_len = len(data)
++
++    for it in range(data_len):
++        reaction, cand_bonds = data[it]
++        r = reaction.split('>')[0]
++        ncore = core_size
++        while True:
++            src_tuple,conf = smiles2graph(r, None, cand_bonds, None, core_size=ncore, cutoff=MAX_NCAND, testing=True)
++            if len(conf) <= MAX_NCAND:
++                break
++            ncore -= 1
++        yield r, conf, dict(zip(_src_holder, src_tuple))
+ 
+ # Restore at given checkpoint
+ saver = tf.train.Saver()
+@@ -141,47 +128,41 @@
+ 
+ total = 0.0
+ idxfunc = lambda x: x.GetIntProp('molAtomMapNumber')
+-try:
+-    while not coord.should_stop():
+-        total += 1
+-        r, conf = queue.get(timeout=30)
+-        if r is None: # reached end of data set
+-            break
+-        cur_pred = session.run(pred_topk)
+-
+-        rmol = Chem.MolFromSmiles(r)
+-        rbonds = {}
+-        for bond in rmol.GetBonds():
+-            a1 = idxfunc(bond.GetBeginAtom())
+-            a2 = idxfunc(bond.GetEndAtom())
+-            t = bond_types.index(bond.GetBondType()) + 1
+-            a1, a2 = min(a1, a2), max(a1, a2)
+-            rbonds[(a1, a2)] = t
+-
++for r, conf, feed_map in read_data():
++    total += 1
++    if not conf:
+         if opts.verbose:
+-            for idx in cur_pred:
+-                # record the bond changes for this candidate
+-                for x, y, t, v in conf[idx]:
+-                    # convert ids to atom map numbers
+-                    x, y = x + 1, y + 1
+-                    # make sure this bond change is really a _change_
+-                    if ((x, y) not in rbonds and t > 0) or ((x, y) in rbonds and rbonds[(x, y)] != t):
+-                        print('%d-%d-%d' % (x, y, t), end=' ')
+-                print('|', end=' ')
+             print('')
++        continue
++    session.run(enqueue, feed_dict=feed_map)
++    cur_pred = session.run(pred_topk)
++
++    rmol = parse_smiles(r)
++    rbonds = {}
++    for bond in rmol.GetBonds():
++        a1 = idxfunc(bond.GetBeginAtom())
++        a2 = idxfunc(bond.GetEndAtom())
++        t = bond.GetBondTypeAsDouble()
++        a1, a2 = min(a1, a2), max(a1, a2)
++        rbonds[(a1, a2)] = t
++
++    if opts.verbose:
++        for idx in cur_pred:
++            # record the bond changes for this candidate
++            for x, y, t, v in conf[idx]:
++                # convert ids to atom map numbers
++                x, y = x + 1, y + 1
++                # make sure this bond change is really a _change_
++                if ((x, y) not in rbonds and t > 0) or ((x, y) in rbonds and rbonds[(x, y)] != t):
++                    print('%d-%d-%g' % (x, y, t), end=' ')
++            print('|', end=' ')
++        print('')
++
++    # Report progress
++    if total % 10 == 0:
++        sys.stderr.write('seen {}\n'.format(total))
++        sys.stderr.flush()
++
++    if total % 1000 == 0:
++        sys.stdout.flush()
+ 
+-        # Report progress
+-        if total % 10 == 0:
+-            sys.stderr.write('seen {}\n'.format(total))
+-            sys.stderr.flush()
+-
+-        if total % 1000 == 0:
+-            sys.stdout.flush()
+-
+-except Exception as e:
+-    sys.stderr.write(e)
+-    sys.stderr.flush()
+-    coord.request_stop(e)
+-finally:
+-    coord.request_stop()
+-    coord.join([data_thread])
+diff -ru -x __pycache__ -x .git <DATA_ROOT>/2dto2d/benchmark/WLDN_coley/rexgen_direct/rexgen_direct/rank_diff_wln/nntrain_direct_useScores.py <DATA_ROOT>/2dto2d/benchmark/WLDN_coley/runtime-qmer-20261126/rexgen_direct/rank_diff_wln/nntrain_direct_useScores.py
+--- <DATA_ROOT>/2dto2d/benchmark/WLDN_coley/rexgen_direct/rexgen_direct/rank_diff_wln/nntrain_direct_useScores.py	2026-11-26 08:24:29.256428000 +0000
++++ <DATA_ROOT>/2dto2d/benchmark/WLDN_coley/runtime-qmer-20261126/rexgen_direct/rank_diff_wln/nntrain_direct_useScores.py	2026-11-26 08:51:15.803085000 +0000
+@@ -1,8 +1,9 @@
+ from __future__ import print_function
+-import tensorflow as tf
+-from nn import linearND, linear
+-from mol_graph_direct_useScores import atom_fdim as adim, bond_fdim as bdim, max_nb, smiles2graph
+-from models import *
++import tensorflow.compat.v1 as tf
++tf.disable_v2_behavior()
++from .nn import linearND, linear
++from .mol_graph_direct_useScores import atom_fdim as adim, bond_fdim as bdim, max_nb, smiles2graph
++from .models import *
+ import math, sys, random
+ from optparse import OptionParser
+ import threading
+@@ -23,13 +24,19 @@
+ parser.add_option("-w", "--hidden", dest="hidden_size", default=100)
+ parser.add_option("-d", "--depth", dest="depth", default=1)
+ parser.add_option("-n", "--max_norm", dest="max_norm", default=50.0)
++parser.add_option("--steps", type="int", default=6000000)
+ opts,args = parser.parse_args()
++if opts.steps < 1:
++    parser.error("--steps must be positive")
++
+ 
+ hidden_size = int(opts.hidden_size)
+ depth = int(opts.depth)
+ cutoff = int(opts.cand_size)
+ max_norm = float(opts.max_norm)
+ batch_size = int(opts.batch_size)
++if batch_size < 1 or opts.steps % batch_size:
++    parser.error("--steps must be divisible by --batch")
+ core_size = int(opts.core_size)
+ 
+ session = tf.Session()
+@@ -75,7 +82,7 @@
+ 
+ # Calculate scores for each candidate, train with softmax
+ score = tf.squeeze(linear(reaction_fp, 1, "score"), [1]) + core_bias # add in bias from CoreFinder
+-loss = tf.nn.softmax_cross_entropy_with_logits(labels=label, logits=score)
++loss = tf.nn.softmax_cross_entropy_with_logits(labels=tf.cast(label, score.dtype), logits=score)
+ pred = tf.argmax(score, 0)
+ 
+ _lr = tf.placeholder(tf.float32, [])
+@@ -100,6 +107,7 @@
+ 
+ tf.global_variables_initializer().run(session=session)
+ 
++from functools import reduce
+ size_func = lambda v: reduce(lambda x, y: x*y, v.get_shape().as_list())
+ n = sum(size_func(v) for v in tf.trainable_variables())
+ print("Model size: %dK" % (n/1000,))
+@@ -125,12 +133,10 @@
+         if n <= 2 or n > 100: # for the sake of training, ignore huge examples
+             return (None, None)
+         return smiles2graph(r, p, cand_bonds, gbonds, cutoff=cutoff, core_size=core_size)
+-    except Exception as e:
+-        print(e)
+-        sys.stdout.flush()
+-        return None, None
++    except Exception:
++        raise
+ 
+-def read_data(coord):
++def read_data():
+     global n_buffered
+     data = []
+     train_f = open(opts.train_path, 'r')
+@@ -155,86 +161,47 @@
+             x,y = tuple(sorted([int(x) - 1, int(y) - 1]))
+             cbonds.append((x,y,float(t),float(cand_split[i+1])))
+ 
+-        data.append((r,cbonds,gbonds))
++        if not cand_split or cand_split[0] != r.split('>')[0]:
++            raise ValueError("candidate/reactant mismatch at " + r)
++        if 2 < count(r.split('>')[0]) <= 100:
++            data.append((r,cbonds,gbonds))
+ 
+     random.shuffle(data)
+-    data_len = len(data)
+-    it = 0
+-
+-    # Use a pool of workers to help prep examples so we aren't CPU bottlenecked
+-    pool = Pool(8)
++    if not data:
++        raise ValueError("no eligible ranker training records")
+     while True:
++        for datum in data:
++            values, _ = do_one_smiles2graph(datum)
++            yield dict(zip(_src_holder, values))
+ 
+-        def Data_Generator(lock):
+-            global n_buffered
+-            it = 0
+-            while True:
+-                sys.stdout.flush()
+-                while n_buffered >= 50: # don't let more than 50 batches accumulate
+-                    sys.stdout.flush()
+-                    time.sleep(1)
+-                yield data[it]
+-                with lock:
+-                    n_buffered += 1
+-                it = (it + 1) % data_len
+-
+-        data_generator = Data_Generator(n_buffered_lock)
+-        print('starting imap')
+-        sys.stdout.flush()
+-        for src_tuple,_ in pool.imap(do_one_smiles2graph, data_generator):
+-            with n_buffered_lock:
+-                n_buffered -= 1
+-            if src_tuple is None:
+-                continue
+-            # Feed batch to MP queue and TF queue
+-            feed_map = {x: y for x, y in zip(_src_holder, src_tuple)}
+-            session.run(enqueue, feed_dict=feed_map)
+-
+-        print('Done with infinite generator...uh oh')
+-        sys.stdout.flush()
+-        break
+-
+-    # Shouldn't get here
+-    coord.request_stop()
+-
+-coord = tf.train.Coordinator()
+-t = threading.Thread(target=read_data, args=(coord,))
+-t.start()
++batches = read_data()
+ 
+ # Save all checkpoints
+ saver = tf.train.Saver(max_to_keep=None)
+ it, sum_acc, sum_err, sum_gnorm = 0, 0.0, 0.0, 0.0
+ lr = 0.001
+-try:
+-    while not coord.should_stop():
+-        # Use accumulation ops to simulate use of minibatches
+-        it += batch_size
+-        session.run(zero_ops)
+-        for i in range(batch_size):
+-            ans = session.run(accum_ops + [pred])
+-            if ans[-1] != 0: 
+-                sum_err += 1.0
+-
+-        # Apply backprop after seeing batch_size examples
+-        _, pnorm, gnorm = session.run([backprop, param_norm, grad_norm], feed_dict={_lr:lr})
+-        sum_gnorm += gnorm
+-
+-        if it % 20 == 0 and it > 0:
+-            print("After %d, Training Error: %.4f, Param Norm: %.2f, Grad Norm: %.2f" % (it, sum_err / 20, pnorm, sum_gnorm / 20 * batch_size))
+-            sys.stdout.flush()
+-            sum_err, sum_gnorm = 0.0, 0.0
+-        if it % 100000 == 0 and it > 0:
+-            saver.save(session, opts.save_path + "/model.ckpt-%d" % it)
+-            lr *= 0.9
+-            print("Learning Rate: %.6f" % lr)
+-
+-        if it % 6000000 == 0 and it > 0:
+-            coord.request_stop()
+-
+-except Exception as e:
+-    print(e)
+-    coord.request_stop(e)
+-finally:
+-    saver.save(session, opts.save_path + "/model.final")
+-    coord.request_stop()
+-    coord.join([t])
++while it < opts.steps:
++    # Use accumulation ops to simulate use of minibatches
++    it += batch_size
++    session.run(zero_ops)
++    for i in range(batch_size):
++        session.run(enqueue, feed_dict=next(batches))
++        ans = session.run(accum_ops + [pred, grad_norm])
++        sum_gnorm += ans[-1]
++        if ans[-2] != 0: 
++            sum_err += 1.0
++
++    # Apply backprop after seeing batch_size examples
++    _, pnorm = session.run([backprop, param_norm], feed_dict={_lr:lr})
++
++    if it % 20 == 0 and it > 0:
++        print("After %d, Training Error: %.4f, Param Norm: %.2f, Grad Norm: %.2f" % (it, sum_err / 20, pnorm, sum_gnorm / 20))
++        sys.stdout.flush()
++        sum_err, sum_gnorm = 0.0, 0.0
++    if it % 100000 == 0 and it > 0:
++        saver.save(session, opts.save_path + "/model.ckpt-%d" % it)
++        lr *= 0.9
++        print("Learning Rate: %.6f" % lr)
++saver.save(session, opts.save_path + "/model.ckpt", global_step=it)
++print("Saved checkpoint at", it, flush=True)
++session.close()
+Only in <DATA_ROOT>/2dto2d/benchmark/WLDN_coley/rexgen_direct/rexgen_direct/rank_diff_wln: notes.txt
+Only in <DATA_ROOT>/2dto2d/benchmark/WLDN_coley/rexgen_direct/rexgen_direct/scripts: average_nums_in_text.py
+Only in <DATA_ROOT>/2dto2d/benchmark/WLDN_coley/rexgen_direct/rexgen_direct/scripts: characterize_number_of_bond_changes.py
+Only in <DATA_ROOT>/2dto2d/benchmark/WLDN_coley/rexgen_direct/rexgen_direct/scripts: coverage.py
+diff -ru -x __pycache__ -x .git <DATA_ROOT>/2dto2d/benchmark/WLDN_coley/rexgen_direct/rexgen_direct/scripts/eval_by_smiles.py <DATA_ROOT>/2dto2d/benchmark/WLDN_coley/runtime-qmer-20261126/rexgen_direct/scripts/eval_by_smiles.py
+--- <DATA_ROOT>/2dto2d/benchmark/WLDN_coley/rexgen_direct/rexgen_direct/scripts/eval_by_smiles.py	2026-11-26 08:24:29.272443079 +0000
++++ <DATA_ROOT>/2dto2d/benchmark/WLDN_coley/runtime-qmer-20261126/rexgen_direct/scripts/eval_by_smiles.py	2026-11-26 08:51:15.860001000 +0000
+@@ -1,3 +1,4 @@
++from rexgen_direct.smiles import parse_smiles
+ import rdkit
+ from rdkit import Chem
+ from optparse import OptionParser
+@@ -160,7 +161,7 @@
+     # Bounce to/from SMILES to try to sanitize
+     pred_smiles = Chem.MolToSmiles(pred_mol)
+     pred_list = pred_smiles.split('.')
+-    pred_mols = [Chem.MolFromSmiles(pred_smiles) for pred_smiles in pred_list]
++    pred_mols = [parse_smiles(pred_smiles) for pred_smiles in pred_list]
+ 
+     for i, mol in enumerate(pred_mols):
+ 
+@@ -170,7 +171,7 @@
+             continue
+ 
+         # Else, try post-sanitiztion fixes in structure
+-        mol = Chem.MolFromSmiles(Chem.MolToSmiles(mol))
++        mol = parse_smiles(Chem.MolToSmiles(mol))
+         if mol is None:
+             continue
+         for rxn in clean_rxns_postsani:
+@@ -178,7 +179,7 @@
+             if out:
+                 try:
+                     Chem.SanitizeMol(out[0][0])
+-                    pred_mols[i] = Chem.MolFromSmiles(Chem.MolToSmiles(out[0][0]))
++                    pred_mols[i] = parse_smiles(Chem.MolToSmiles(out[0][0]))
+                 except Exception as e:
+                     print(e)
+                     print('Could not sanitize postsani reaction product: {}'.format(Chem.MolToSmiles(out[0][0])))
+@@ -214,7 +215,7 @@
+     standardizer = Standardizer()
+     standardizer.prefer_organic = True
+     def sanitize_smiles(smi, largest_fragment=False):
+-        mol = Chem.MolFromSmiles(smi)
++        mol = parse_smiles(smi)
+         if mol is None:
+             return smi
+         try:
+@@ -241,8 +242,8 @@
+             if opts.singleonly and '.' in p:
+                 continue
+ 
+-            rmol = Chem.MolFromSmiles(r)
+-            pmol = Chem.MolFromSmiles(p)
++            rmol = parse_smiles(r)
++            pmol = parse_smiles(p)
+ 
+             thisrow.append(r)
+             thisrow.append(p)
+Only in <DATA_ROOT>/2dto2d/benchmark/WLDN_coley/rexgen_direct/rexgen_direct/scripts: prep_data.py
+Only in <DATA_ROOT>/2dto2d/benchmark/WLDN_coley/runtime-qmer-20261126/rexgen_direct: smiles.py

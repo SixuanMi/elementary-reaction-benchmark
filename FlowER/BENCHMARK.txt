@@ -1,0 +1,52 @@
+FlowER + initial-R condition — QMER-7 benchmark v1 (2026-10-28)
+
+这是适配双向基元反应的条件化 FlowER，不应把此版本结果标记为未经修改的原版 FlowER。
+上游：https://github.com/FongMunHong/FlowER.git
+基线 tag：2.0.0；commit：00b93aa7f46c266a94d249066edfb1ee833cb1bc。
+Git 历史保留；原许可证及 README 保留。README 中上游命令是历史说明，执行本 benchmark 应使用本文件中的入口。
+
+推荐归档项
+1. 此仓库的 Git tag / commit / bundle；不要仅记录会变化的目录名。
+2. configs/benchmark.json 指向的 model.825000_54.pt；权重不打入 Git。
+   SHA256=62f4f320ac18f087f17bd56a04939bd0d5d8b64afbb3900e94f0034947f3cf7b。
+3. reports/DATA_FILES.json 对应的原始划分及转换文本；数据不打入 Git。
+4. configs/、HYPERPARAMETERS.txt、AUDIT.txt、CHANGES.txt。
+5. 原始预测保留在 configs/benchmark.json 指向的历史 test/component_test run；已有四指标可直接使用，无须再次推理。
+
+目录
+model/、utils/、train.py、eval_multiGPU.py：与最终训练时相同的条件化核心代码。
+benchmark/templates/full_train.py：最终实际训练驱动，包含全 checkpoint 保留及 last.pt。
+benchmark/templates/infer.py / score_chunk.py / set_metrics.py：最终实际推理及修复后评分器。
+benchmark/templates/finalize.py / report_metrics.py：独立复算和绘图；仅将分组名/单集绘图路径通用化。
+configs/：实际有效环境、训练计划、两个完整评测的参考元数据。
+provenance/：上游差异补丁、实际源码校验和、历史运行配置与脚本。这里的绝对路径是历史证据，不应当作为新的入口执行。
+reports/：本次独立审计、完整四指标表、四张对比图。
+
+新运行准备（CPU，不提交作业、不启动训练）
+先使用原有冻结数据。以下 OUT 必须是不存在且位于仓库外的新目录。
+  python benchmark_setup.py train --data DATA_SPLIT_ROOT --run OUT
+  python benchmark_setup.py test --data DATA_SPLIT_ROOT --run OUT --checkpoint CKPT
+  python benchmark_setup.py component_test --data DATA_SPLIT_ROOT --run OUT --checkpoint CKPT --compare-test COMPLETED_TEST_RUN
+可选 --python-bin 指向 GPU 镜像内 Python/torchrun 所在目录。
+若需要重新导出输入：
+  python benchmark_setup.py convert --data DATA_SPLIT_ROOT --run NEW_TXT_DIR
+导出只有逐行拼接 R>>P|sample_id，不变更化学结构、映射、顺序或行数；最终输出 SHA 必须与已验证数据一致。
+
+实际 GPU 执行
+将 OUT/launch_gpu.sh 作为作业的 bash 入口。要求 1 张 80GB GPU（或 48GB L40S）、20 CPU、200 GiB 内存；
+按 requirements_qmer7.txt 配置 PyTorch 2.4.0 + RDKit 2026.03.1 运行环境。
+共享目录必须对节点可见。不要在登录主节点运行 GPU 入口。
+不包含账号凭据、qzcli 认证或自动提交逻辑。此归档没有新提交训练/推理任务。
+
+入口的防误用措施
+核对全部核心源码、数据、指定权重 SHA；输出目录不覆盖；单卡 guard；模型 strict load；
+每个分块输入必须与历史推理输入字节一致；不得对已生成 R 静默重采样。
+新 launcher 将 CPU 评分放在推理之后，历史运行是并行评分；不改变候选或数值定义。
+新 launcher 本次仅完成静态/CPU 准备校验，没有重新进行端到端 GPU 训练。
+GPU 利用率和平台回收口径不由代码保证；本版不做无关计算提高利用率。
+
+权重保存与选取
+最终训练 100 epochs / 832800 更新。55 个周期权重（15000,...,825000）和 last.pt（832800）全部保留。
+没有自动 best.pt。825000 由原生随机验证命中率选出，并在全量 test/component_test 前固定。
+原生验证不是固定全集 val loss，也不是本 benchmark 的四指标；不能声称 825000 是统计意义上的最优权重。
+所有历史数据、权重和原始预测保持原位；此仓库独立整理，不删除或改写历史记录。

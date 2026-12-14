@@ -1,0 +1,98 @@
+--- branch/train.py
++++ run/train.py
+@@ -1,4 +1,5 @@
+ import argparse
++import random
+ from benchmark_io import sha256
+ import logging
+ import numpy as np
+@@ -209,75 +210,26 @@
+             if (accum == 0) and (total_step > 0) and (total_step % args.save_iter == 0):
+                 n_iter = total_step // args.save_iter - 1
+ 
+-                model.eval()
+-                eval_count = 100
+-
+-                valid_dataset.sort()
+-                valid_dataset.shuffle_in_bucket(bucket_size=1000)
+-                valid_dataset.batch(
+-                    batch_type=args.batch_type,
+-                    batch_size=args.valid_batch_size
+-                )
+-                valid_loader = DataLoader(
+-                    dataset=valid_dataset,
+-                    batch_size=1,
+-                    shuffle=True,
+-                    collate_fn=lambda _batch: _batch[0],
+-                    pin_memory=True
+-                )
+-
+-                accs_token = []
+-                accs_seq = []
+-
+-                with torch.no_grad():
+-                    for eval_idx, eval_batch in enumerate(valid_loader):
+-                        if eval_idx >= eval_count:
+-                            break
+-
+-                        eval_batch.to(device)
+-                        results = model.predict_step(
+-                            reaction_batch=eval_batch,
+-                            batch_size=eval_batch.size,
+-                            beam_size=args.beam_size,
+-                            n_best=1,
+-                            temperature=1.0,
+-                            min_length=args.predict_min_len,
+-                            max_length=args.predict_max_len
+-                        )
+-                        predictions = [t[0].cpu().numpy() for t in results["predictions"]]
+-
+-                        for i, prediction in enumerate(predictions):
+-                            tgt_length = eval_batch.tgt_lengths[i].item()
+-                            tgt_token_ids = eval_batch.tgt_token_ids[i].cpu().numpy()[:tgt_length]
+-
+-                            acc_seq = np.array_equal(tgt_token_ids, prediction)
+-                            while len(prediction) < tgt_length:
+-                                prediction = np.append(prediction, vocab["_PAD"])
+-
+-                            acc_token = np.mean(tgt_token_ids == prediction[:tgt_length])
+-
+-                            accs_token.append(acc_token)
+-                            accs_seq.append(acc_seq)
+-
+-                            if eval_idx % 20 == 0 and i == 0:
+-                                logging.info(f"Target text: {' '.join([vocab_tokens[idx] for idx in tgt_token_ids])}")
+-                                logging.info(f"Predicted text: {' '.join([vocab_tokens[idx] for idx in prediction])}")
+-                                logging.info(f"acc_token: {acc_token}, acc_seq: {acc_seq}\n")
+-
+-                logging.info(f"Evaluation (without teacher) at step {total_step}, "
+-                             f"eval acc (token): {np.mean(accs_token)}, "
+-                             f"eval acc (sequence): {np.mean(accs_seq)}")
+-                sys.stdout.flush()
+-
+-                model.train()
+-
+                 logging.info(f"Saving at step {total_step}")
+                 sys.stdout.flush()
+ 
+                 state = {
+                     "args": args,
+                     "vocab_sha256": vocab_digest,
+-                    "state_dict": model.state_dict()
++                    "state_dict": model.state_dict(),
++                    "training_state": {
++                        "optimizer": optimizer.state_dict(), "scheduler": scheduler.state_dict(),
++                        "scaler": scaler.state_dict(), "python_rng": random.getstate(),
++                        "numpy_rng": np.random.get_state(), "torch_rng": torch.get_rng_state(),
++                        "cuda_rng": torch.cuda.get_rng_state_all(), "global_step": total_step,
++                        "stage_epoch": epoch, "next_batch_idx": batch_idx + 1, "accum": accum,
++                        "train_data_indices": train_dataset.data_indices,
++                        "train_batch_sizes": train_dataset.batch_sizes,
++                        "train_batch_starts": train_dataset.batch_starts,
++                        "train_batch_ends": train_dataset.batch_ends,
++                        "sampler_order": train_loader.sampler.order,
++                        "resume_note": "State stored at accumulation boundary after validation; loader reconstruction required for exact replay."
++                    }
+                 }
+ 
+                 torch.save(state, os.path.join(args.save_dir, f"model.{total_step}_{n_iter}.pt"))

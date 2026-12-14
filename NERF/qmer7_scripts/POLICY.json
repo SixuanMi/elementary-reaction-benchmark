@@ -1,0 +1,5 @@
+{
+  "val_beta_mode": "fixed_0.1",
+  "retain_all_recovery": false,
+  "selection": "minimum mean full-validation reconstruction_loss + 0.1*KL among all250 epoch checkpoints; tie earlier step"
+}

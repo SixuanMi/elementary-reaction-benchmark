@@ -1,0 +1,36 @@
+改动清单与复现边界
+
+1. 科学模型改动（必须在论文/benchmark注明）
+model/attn_encoder.py：添加 RBF(固定初始R)→256 无bias投影，并加入当前BE/t关系嵌入。
+train.py：传入未加噪初始R；新增投影保持零初始化，不被原Xavier初始化覆盖。
+eval_multiGPU.py：每次ODE调用传入同一个初始R，训练/推理接口一致；不向生成器输入真实P。
+初始R提供端点信息，使同一中间矩阵/时间在不同出发端点下可预测不同速度；这是最小条件化修改，
+并不证明所有失败原因只有双向抵消。官方数据也检测到正逆反应对，不能宣称官方数据完全单向。
+
+2. 工程改动
+model/attn_encoder.py：批量对角线赋值代替Python循环。
+utils/train_utils.py：梯度/参数范数诊断聚合后一次同步。
+utils/data_utils.py：non_blocking设备传输；解析Pool上限可由FLOWER_PARSE_WORKERS指定，默认16。
+前向与梯度等价已在实际测试batch验证，证据EQUIVALENCE.json；非针对所有张量形状的形式证明。
+核心实际修改共5文件；完整补丁provenance/core_changes.patch。
+
+3. 实验驱动，不改模型目标
+benchmark/templates/full_train.py：基于上面train.py，增加显式seed与实际LR/warmup配置，训练epoch进度记录；
+所有周期checkpoint保留，以临时文件原子替换保存；正常完成额外保存last.pt与完成标记。
+用户授权扩大token预算8192并相应更改调度和验证周期，详见HYPERPARAMETERS.txt。
+未改sigma、flow objective、AdamW算法、decoder或守恒约束；未引入AMP。
+原生多GPU/accumulation>1没有完成正确性验证；此次只支持1GPU/accumulation1，不推广至分布式训练。
+
+4. 数据与benchmark评测适配
+导出脚本仅CSV逐行R>>P|sample_id，不改变映射/顺序/标签。
+评测按R_endpoint_id分组，保留完整多标签；固定一次50样本共享候选；严格K与确定tie-break。
+新增Hit/Recall/Acc/AllKnown及各自理论上界、完整性断言和独立复算、四张对比图。
+修复少量生成字符串在序列化后无法重新解析导致评分崩溃的问题：保留为非命中占位，不重新推理。
+本次冻结中仅将finalize.py/report_metrics.py的split/单集绘图文件名通用化；指标运算未修改。
+benchmark_setup.py是新增路径/配置装配器；原infer.py、score_chunk.py、set_metrics.py、full_train.py保持实际运行字节。
+portable launcher在GPU推理完成后做CPU评分，历史脚本并行评分；不改预测或评分定义。
+
+5. 没有纳入活跃入口的上游脚本
+上游beam/search/example脚本保留以维护完整Git历史，但不是本benchmark经过验证的运行入口。
+不得直接用上游run_FlowER_large_oldData.sh来代替本版full_train参数配置。
+权重、原始数据、候选大文件、平台认证、core dump、旧任务控制器不放入冻结源码。

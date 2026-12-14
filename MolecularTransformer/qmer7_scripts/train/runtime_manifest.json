@@ -1,0 +1,21 @@
+{
+  "prefix": "/root/miniforge3/envs/origin_mt_py35",
+  "runtime": {
+    "source_package": "https://conda.anaconda.org/conda-forge/linux-64/cudatoolkit-11.3.1-hb98b00a_13.conda",
+    "sha256": {
+      "libcublas.so.11.5.1.109": "c38bd44294766c72aa6364adca3aa060e885ddeeedea8401d114c9876a0562bd",
+      "libcublasLt.so.11.5.1.109": "17d45838b4390284c30f211fd7125decc127cd8118f2710ad2fe319a8c87a15a"
+    }
+  },
+  "variables": {
+    "LD_PRELOAD": "/root/miniforge3/envs/origin_mt_py35/lib/cuda_compat/libcublasLt.so.11:/root/miniforge3/envs/origin_mt_py35/lib/cuda_compat/libcublas.so.11",
+    "LD_LIBRARY_PATH": "/root/miniforge3/envs/origin_mt_py35/lib/cuda_compat",
+    "NVIDIA_TF32_OVERRIDE": "0",
+    "CUDA_LAUNCH_BLOCKING": "1",
+    "CUDA_CACHE_PATH": "/root/.cache/origin_mt_cuda",
+    "CUDA_CACHE_MAXSIZE": "2147483648",
+    "CUDA_FORCE_PTX_JIT": null,
+    "CUDA_DISABLE_PTX_JIT": null
+  },
+  "wrapper": "/root/miniforge3/bin/origin-mt-python"
+}

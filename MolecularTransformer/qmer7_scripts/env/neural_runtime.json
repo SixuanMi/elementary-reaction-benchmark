@@ -1,0 +1,11 @@
+{
+  "onmt": "0.4.1",
+  "cublas_symbol_owner": "/root/miniforge3/envs/origin_mt_py35/lib/cuda_compat/libcublas.so.11",
+  "cuda_available": false,
+  "cuda_build": "9.2.148",
+  "numpy": "1.18.5",
+  "torchtext": "0.3.1",
+  "onmt_path": "<DATA_ROOT>/2dto2d/benchmark/OrginMT/repo/onmt/__init__.py",
+  "python": "3.5.5 | packaged by conda-forge | (default, Jul 23 2018, 23:45:43) \n[GCC 4.8.2 20140120 (Red Hat 4.8.2-15)]",
+  "torch": "0.4.1"
+}

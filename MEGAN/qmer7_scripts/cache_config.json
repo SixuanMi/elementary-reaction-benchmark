@@ -1,0 +1,6 @@
+{
+  "mode": "explicit",
+  "max_steps": 24,
+  "max_nodes": 24,
+  "schema": "qmer7-minimal-v1"
+}

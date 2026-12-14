@@ -1,0 +1,43 @@
+最终复现审计（2026-10-28）
+
+结论：本次独立检查没有发现最终条件化模型存在训练数据串集、初始R条件错误使用真实P、漏评R、
+为不同标签重复生成候选、四指标或理论上界算错、checkpoint丢失等证据。结果可以作为明确标注的
+“FlowER + initial-R condition” benchmark。不是原版未经修改的复现结果。
+
+实际重新执行的检查，机器可读证据见reports/FINAL_AUDIT.json：
+- 上游tracked源码仍等于tag2.0.0，最终variant及训练驱动SHA与训练时manifest一致。
+- 四份CSV.gz、query JSONL.gz和txt的SHA与已验证源一致。
+- train/val/test/component查询R集合两两不交；val/test查询端点不出现在训练拟合端点集合中。
+- component_test所有R/P端点均与train/val/test隔离。
+- train650227R/2814738标签；val72230/351841；test72232/351846；component101224/457180。
+- 100epochs、832800实际更新完成；55周期checkpoint+last全部非零并保留。
+- 825000权重ZIP CRC通过且SHA固定；未在主节点重新进行GPU预测。
+- 对test和component完整candidate_lists逐R重新核验覆盖、顺序、50样本、排名、命中集合；
+  四指标及上界独立复算相符。没有只抽查几个结果。
+
+必须理解的限制/容易踩坑之处：
+1. ckpt['args']实际保存settings.Args类引用，不是参数值快照；load后会受当前环境影响。
+   冻结入口显式配置+源码哈希+strict权重加载，架构/推理参数匹配；以后不要只拿.pt随意换环境。
+2. 825000的选择依据是原版随机50批验证命中率。它不是val loss，也不是固定全集四指标。
+   最好在报告称“selected checkpoint”，不能宣称统计显著优于其他checkpoint。
+3. test目标产物中166249个唯一节点出现在训练端点集合；这是query-cold定义允许的，不等于R泄漏。
+   component-cold才是完整端点隔离。train中256709个R标签因划分而截断，不能补回被留出的边。
+4. 50次原始采样并不产生50个不同候选。K理论上界只看标签度数，非本生成器可达上界。
+5. comparator去立体/去map，保留显式H、电荷、同位素、自由基，完整产物图精确匹配。
+   不与采用不同规范化规则的模型直接混排；无共振/互变异构归一化。
+6. test有8个、component有9个额外无法解析的序列化原始样本；修复为保留非命中排名占位。
+   test原GPU推理已全量完成，但同作业评分退出失败；后续CPU恢复成功，无重新采样。
+   component作业按修复版直接成功。不要把旧平台失败标志当成预测缺失，也不能抹去失败历史。
+7. 原版初次训练失败是NCCL timeout，原因不能确认为利用率不足。续训非原随机轨迹，用户已接受。
+   最终条件化832800步训练是另一次完整从头训练，不继承该原版模型。
+8. 最终仅单训练seed/单采样seed日程，无多seed统计；smoke只有8对反应，证明训练记忆能力改进，
+   不能单凭smoke证明泛化或唯一因果机制。官方数据也含逆反应，不应写为纯单向。
+9. batch增加、LR/warmup调整保持峰值及近似样本尺度，不能称参数更新轨迹与原版等价。
+10. 原flow目标的两次噪声采样、损失归一方式均保留；如果后续想改变属于新的实验版本。
+11. 单GPU/accum1被验证；原DDP包装/解包、梯度累积逻辑不能未经验证直接扩展多GPU/accum>1。
+12. 镜像digest和全RNG state未保存；环境与调度变化会影响随机结果。PYTHONHASHSEED运行中设置也不能
+    等价于解释器启动前固定。不能承诺bitwise reproduction。
+13. 历史计划中not_submitted和早期文档状态可能过时；以完成标记、实际checkpoint与本审计为准。
+
+归档此次没有改训练权重、历史预测、数据划分或任何已报告指标。新增便携装配入口不重做GPU计算；
+静态检查、数据准备与CPU报告测试结果将记录在reports/RELEASE_VALIDATION.json。

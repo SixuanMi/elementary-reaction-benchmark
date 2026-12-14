@@ -1,0 +1,13 @@
+# SynBridge QMER-7 Production Runtime Requirements
+# Tested on Python 3.12, NVIDIA L40S (CUDA 12.4)
+torch==2.6.0
+rdkit==2026.3.1
+omegaconf==2.3.0
+antlr4-python3-runtime==4.9.3
+numpy==1.26.4
+scipy==1.18.1
+pandas==3.1.1
+joblib==1.6.0
+pillow==12.3.0
+tqdm==4.70.1
+PyYAML>=5.1.0

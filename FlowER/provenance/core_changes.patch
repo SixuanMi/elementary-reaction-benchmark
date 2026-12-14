@@ -1,0 +1,139 @@
+diff --git a/eval_multiGPU.py b/eval_multiGPU.py
+index 3cd7603..bd397f2 100644
+--- a/eval_multiGPU.py
++++ b/eval_multiGPU.py
+@@ -103,7 +103,7 @@ def predict_batch(args, batch_idx, data_batch, model, flow, split, rand_matrix=N
+         y_len_batch_repeated = y_len.repeat_interleave(sample_size, dim=0)
+         
+         traj_list = torchdiffeq.odeint_adjoint(
+-            lambda t, x: model.forward(y_emb_repeated, y_len_batch_repeated, x, t),
++            lambda t, x: model.forward(y_emb_repeated, y_len_batch_repeated, x, t, x0_repeated),
+             x0_sample_repeated,
+             torch.linspace(0, 1, 2).to(args.device),
+             atol=1e-4,
+diff --git a/model/attn_encoder.py b/model/attn_encoder.py
+index 980940e..eba2ea1 100644
+--- a/model/attn_encoder.py
++++ b/model/attn_encoder.py
+@@ -295,10 +295,16 @@ class AttnEncoderXL(nn.Module):
+         self.rbf_linear = torch.nn.Sequential(*rbf_layers)
+         self.rbf_final_linear = torch.nn.Linear(self.rbf.dim, 1)
+ 
++        # Fixed initial reactant connectivity is a separate conditioning channel.
++        # Preserve the RNG stream and all original parameter initialization.
++        with torch.random.fork_rng(devices=[]):
++            self.initial_r_projection = nn.Linear(self.rbf.dim, self.d_model, bias=False)
++        nn.init.zeros_(self.initial_r_projection.weight)
++
+     def id2emb(self, src_token_id):
+         return self.atom_embedding(src_token_id)
+         
+-    def forward(self, src, lengths, bond_matrix, timestep):
++    def forward(self, src, lengths, bond_matrix, timestep, initial_r_matrix):
+         """adapt from onmt TransformerEncoder
+             src_token_id: (b, t, h)
+             lengths: (b,)
+@@ -321,6 +327,11 @@ class AttnEncoderXL(nn.Module):
+         
+         rel_emb = torch.cat((rbf_bond_matrix, timestep), dim=-1) # b, n, n, d
+ 
++        if initial_r_matrix.shape != bond_matrix.shape:
++            raise ValueError("Initial R and current BE matrices must have identical shapes")
++        initial_r_features = self.rbf(initial_r_matrix, matrix_masks)
++        rel_emb = rel_emb + self.initial_r_projection(initial_r_features)
++
+         # src = self.atom_embedding(src_token_id)
+         # h_place = (src_token_id == 1).float().unsqueeze(-1).repeat(1, 1, src.shape[-1])
+ 
+@@ -362,10 +373,8 @@ class AttnEncoderXL(nn.Module):
+         rbfw_ij = self.rel_emb_w(rel_emb).view(b, n, n)   # b,n,n,d @ d,1 -> b,n,n,1 -> b,n,n
+         out = a_ij + rbfw_ij
+ 
+-        for i in range(b):
+-            indices = torch.arange(n)
+-            out[i, indices, indices] = 0
+-            out[i].diagonal().add_(diag[i])
++        # Batched diagonal replacement avoids per-sample Python/CUDA launches.
++        out.diagonal(dim1=-2, dim2=-1).copy_(diag)
+ 
+         out = zero_center_output(out, matrix_masks)
+         out = (out + out.transpose(1, 2))
+diff --git a/train.py b/train.py
+index 9d9d802..9d76a9c 100644
+--- a/train.py
++++ b/train.py
+@@ -53,7 +53,9 @@ def init_model(args):
+     else:
+         graph_attn_model = AttnEncoderXL(args)
+         flow_model = ConditionalFlowMatcher(args)
+-        for p in graph_attn_model.parameters():
++        for name, p in graph_attn_model.named_parameters():
++            if name.startswith("initial_r_projection."):
++                continue  # Keep the new conditioning channel zero-initialized.
+             if p.dim() > 1 and p.requires_grad:
+                 xavier_uniform_(p)
+ 
+@@ -193,7 +195,7 @@ def main(args):
+             if hasattr(model, "module"):
+                 model = model.module        # unwrap DDP attn_model to enable accessing attn_model func directly
+             y_emb = model.id2emb(y)
+-            vt = model(y_emb, y_len, xt, t)
++            vt = model(y_emb, y_len, xt, t, x0)
+ 
+             loss = (vt - ut) * matrix_masks
+             loss = torch.sum((loss) ** 2) / loss.shape[0]
+diff --git a/utils/data_utils.py b/utils/data_utils.py
+index 37278e1..44c0e9d 100644
+--- a/utils/data_utils.py
++++ b/utils/data_utils.py
+@@ -1,3 +1,4 @@
++import os
+ import torch
+ from torch.utils.data import Dataset
+ from rdkit import Chem
+@@ -175,12 +176,12 @@ class ReactionBatch:
+         self.tgt_smiles_list = tgt_smiles_list
+ 
+     def to(self, device):
+-        self.src_data_indices = self.src_data_indices.to(device)
+-        self.src_token_ids = self.src_token_ids.to(device)
+-        self.src_lens = self.src_lens.to(device)
+-        self.src_matrices = self.src_matrices.to(device)
+-        self.tgt_matrices = self.tgt_matrices.to(device)
+-        self.matrix_masks = self.matrix_masks.to(device)
++        self.src_data_indices = self.src_data_indices.to(device, non_blocking=True)
++        self.src_token_ids = self.src_token_ids.to(device, non_blocking=True)
++        self.src_lens = self.src_lens.to(device, non_blocking=True)
++        self.src_matrices = self.src_matrices.to(device, non_blocking=True)
++        self.tgt_matrices = self.tgt_matrices.to(device, non_blocking=True)
++        self.matrix_masks = self.matrix_masks.to(device, non_blocking=True)
+ 
+     def pin_memory(self):
+         self.src_data_indices = self.src_data_indices.pin_memory()
+@@ -264,7 +265,7 @@ class ReactionDataset(Dataset):
+ 
+     def parse_data_parallel(self):
+ 
+-        p = Pool(cpu_count())
++        p = Pool(min(cpu_count(), int(os.environ.get("FLOWER_PARSE_WORKERS", "16"))))
+         results = p.imap(process_smiles, ((smiles) for smiles in self.smiles_list))
+         p.close()
+         p.join()
+diff --git a/utils/train_utils.py b/utils/train_utils.py
+index 2349d13..8b7a92b 100644
+--- a/utils/train_utils.py
++++ b/utils/train_utils.py
+@@ -21,11 +21,11 @@ def param_count(model: nn.Module) -> int:
+ 
+ 
+ def param_norm(m):
+-    return math.sqrt(sum([p.norm().item() ** 2 for p in m.parameters()]))
++    return torch.linalg.vector_norm(torch.stack([p.norm() for p in m.parameters()])).item()
+ 
+ 
+ def grad_norm(m):
+-    return math.sqrt(sum([p.grad.norm().item() ** 2 for p in m.parameters() if p.grad is not None]))
++    return torch.linalg.vector_norm(torch.stack([p.grad.norm() for p in m.parameters() if p.grad is not None])).item()
+ 
+ 
+ def get_lr(optimizer):

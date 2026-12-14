@@ -1,0 +1,84 @@
+Quantum-condition v1 development branch, 2026-11-11
+
+STATUS: implementation + CPU component and 9-row data smoke only. Full data
+coverage, pinned-runtime GPU integration, long training and ablation evaluation
+have NOT been completed. No new GPU jobs have been submitted by this change.
+Existing BENCHMARK.txt/configs describe the historical 20261022 release;
+configs/quantum_ablation describes this new 20261104 split experiment.
+
+Arms: r_only / r_quantum. Both from scratch, same prepared R-only numbering,
+train/val/test rows, seed 2026, token budget8192,120epochs,FP32,accum1,
+AdamW and Noam settings inherited from the engineering baseline. No use of
+old825k weights. Actual total updates must be recalculated on the new data.
+Every15000steps retain checkpoint; full_train additionally saves last.pt.
+Evaluation: same selected-step policy determined on val,50rawsamples/R,
+ODEdopri5,rtol=atol1e-4,no beam,shared candidate list perR, four metrics/bounds.
+Do not select weights using test or OOD outcomes.
+
+Node features ONLY: Mulliken charge,D4alpha,s/p/d populations,S*f+,S*f-.
+No Hirshfeld charge,raw Fukui,standalone S or total energy is fed to the network.
+S uses the fragment's global_softness_Eh_inv. Units and exact column order are
+stored in model/quantum_condition.py and cache manifest. Seven availability masks.
+Node MLP14->128->256; pair MLP3->64->256,SiLU,zero output projections.
+Pair input: standardized MayerAO,observed,same initial fragment.
+Extra trainable parameters:51840. InitialR branch remains46080parameters.
+D populations are identically zero in ID; d is retained as requested, with
+first-layer d input weights initialized zero to avoid random OOD-only effects.
+No claim of learned d dependence is made. Other features can learn normally.
+
+Preprocessing: scripts/prepare_quantum_ablation.py reads latest train/val/test,
+uses that release's R-only adapter to align P after determining R ordering,
+writes native text plus SQLite cache. Same exact R input is the cache key.
+Only actual train R fits normalizer; observed unique-R atom/pair values have
+unit weight. All features use channelwise z-score in v1 (no log transform).
+Constant channels scale1. Missing values fill0 AFTER normalization + mask0.
+Do not run millions of graph matches on a GPU or in the training loader.
+
+Conformer policy: minimum finite q0energy among passed records, deterministic
+first row tie-break. If no passed record exists, choose minimum non-error
+record and mask Mulliken/Mayer while retaining separately available features.
+This conservative review fallback is recorded in provenance, not dropped R.
+Species absent from H5 or unsupported mappings fail closed; never silently
+replace an entire missing R by zeros or omit rows. Full coverage remains unknown.
+Archived geometry pools include original reaction geometries and CREST seeds;
+fixed selection is label-independent, but strict R-only pool provenance still
+requires review before a benchmark release. It is not certified by this change.
+No direct product descriptors enter training conditions. f/S use charged states
+of the same initial species, not the reaction product.
+
+Within-fragment dense Mayer values include weak/nonbonded pairs. Across
+independently computed fragments and on the matrix diagonal, pair-observed=0;
+zero padding is not an assertion of measured zero WBO. Cross-fragment model
+attention and bond formation remain enabled. Array order follows atom maps,
+not SMILES traversal; both matrix axes are permuted.
+
+Entry points: prepare_quantum_ablation.py (--limit for smoke),
+run_quantum_ablation.py (--mode r_only/r_quantum under scheduled torchrun),
+tests/test_quantum_condition.py. Production launcher refuses smoke/unreleased
+data. A ready manifest must follow independent full preparation validation,
+not merely running preprocessing or copying a smoke manifest.
+
+Validation completed: Python syntax checks; CPU tests of zero initialization,
+output-layer gradients, permutation equivariance, finite masked missing values,
+padding zeros, observed zero vs missing distinction. Nine native rows prepared
+successfully against actual H5 (3 per split). This is not full-model gradient
+or GPU memory validation. HDF5source and split paths remain in manifests.
+
+2026-11-11: User authorized two independent processes sharing ONE 4090 48GB,
+group lcg-9313dcbc-ad1e-4a90-b3f7-cd3c65a16152; seed2026;120epochs each.
+User explicitly waived pre-run memory/throughput tests. Data checks still apply.
+
+Two-process run: fixed FM val loss recorded every15000steps on8fixedvalbatches,
+fixedseed2026, preserving training RNG. Original generation validation retained.
+Full cache validation is mandatory; GPU performance pretests waived by user.
+Archived-pool minimum-energy selection is the accepted operational rule; this
+does not establish that input geometries were generated independently of the
+source reaction dataset. Full provenance is retained for later auditing.
+
+2026-11-12: All new ablation graph processing is pinned to production RDKit
+2026.03.1 (distribution2026.3.1), including CPU preprocessing and GPU data
+loading/decoding. Newimage flower:20261112 supplies h5py; rdkit/Pillow wheels
+are hash-pinned and installed in isolated targets without upgrading numpy.
+CPU preprocessing is a separate HPC job:3processes on4CPU/16GiB, bounded
+512-row dispatch; unique-R feature generation; cached scalar HDF5metadata;
+parallel normalization. No GPU job should repeat preprocessing.

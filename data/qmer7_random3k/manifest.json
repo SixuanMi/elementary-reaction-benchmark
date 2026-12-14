@@ -1,0 +1,43 @@
+{
+  "dataset": "QMER-7-random3k",
+  "description": "Public 3,000-query test subset (1,000 unique reactant queries per split: id_test, ood_size, ood_element; sampling seed=20261204). Strictly for evaluation only \u2014 never use for training, early stopping, tuning, or few-shot examples.",
+  "rdkit_version": "2026.03.1",
+  "splits": {
+    "id_test": {
+      "queries_file": "id_test/queries.jsonl",
+      "targets_file": "id_test/targets.jsonl",
+      "queries_sha256": "516ba04f4c5acc74d6be33f0ebe98dbce0d69c723effdb6a030bff5470498c62",
+      "targets_sha256": "f674415355f168ce458998b254ae5b9649226439cda86f16b77d1ea8f4bc1f67",
+      "unique_queries": 1000,
+      "target_entries": 5159,
+      "query_fields": [
+        "R_smiles",
+        "query_id"
+      ]
+    },
+    "ood_size": {
+      "queries_file": "ood_size/queries.jsonl",
+      "targets_file": "ood_size/targets.jsonl",
+      "queries_sha256": "4a49245b93c9b3bbd5bc3e762791b9aed6fb3bd081ebb7ad28c831caf96a513b",
+      "targets_sha256": "981e718a882682c7b4c6ad268bded72a20ee1752c8c36e51b8f9ed0a20c4be36",
+      "unique_queries": 1000,
+      "target_entries": 3238,
+      "query_fields": [
+        "R_smiles",
+        "query_id"
+      ]
+    },
+    "ood_element": {
+      "queries_file": "ood_element/queries.jsonl",
+      "targets_file": "ood_element/targets.jsonl",
+      "queries_sha256": "4a2b14641de1b45f90c6b12d48c878ffdaf037e4391a9511374cf4f866d82b0f",
+      "targets_sha256": "0bb5ff1fc7b19f5e9495812d6bc973cd2c846a9628850e0f57704f3eecf26297",
+      "unique_queries": 1000,
+      "target_entries": 3129,
+      "query_fields": [
+        "R_smiles",
+        "query_id"
+      ]
+    }
+  }
+}

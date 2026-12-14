@@ -1,0 +1,14 @@
+{
+  "schema": "qmer7-megan-vocab-v1",
+  "hashes": {
+    "all_actions.json": "51c5e10dad2eb355729e44e0ec779a13789608dcfd18a5cdc14afae498914e76",
+    "prop2oh.json": "0216152d3f3fb701785d242c25e336853c76c1b640a4d515ef80b55d3cfca21c",
+    "config.gin": "14c54708357209b42f05543c84e0b6c5730de2a0b9e495dd1526359119a0e46f",
+    "qmer_cache_config.json": "b84a09c006560e7a0898f92db22810e164ec07c50a823aaf755524228399dd26"
+  },
+  "seed_checkpoints": {
+    "2025": "../seed_2025/epoch_0058.pt",
+    "2026": "../seed_2026/epoch_0050.pt",
+    "2027": "../seed_2027/epoch_0051.pt"
+  }
+}

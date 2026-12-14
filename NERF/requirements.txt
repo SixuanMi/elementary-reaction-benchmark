@@ -1,0 +1,9 @@
+# NERF QMER-7 Production Runtime Requirements
+# Tested on Python 3.10+, NVIDIA L40S (CUDA 12.4)
+torch==2.6.0
+rdkit==2026.3.1
+numpy>=1.26.4,<2.0
+pandas==2.2.3
+tqdm==4.70.1
+tensorboard==2.21.0
+absl-py==2.5.1

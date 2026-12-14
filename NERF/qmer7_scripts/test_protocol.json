@@ -1,0 +1,70 @@
+{
+  "datasets": {
+    "id_test": {
+      "queries": 73720,
+      "directed_labels": 351114,
+      "queries_path": "<DATA_ROOT>/2dto2d/benchmark/MEGAN/adaptations/qmer7_minimal_v1/runs/eval_minloss_id_ood_20261112_lcg9313/inputs/id_test/queries.jsonl",
+      "targets_path": "<DATA_ROOT>/2dto2d/benchmark/MEGAN/adaptations/qmer7_minimal_v1/runs/eval_minloss_id_ood_20261112_lcg9313/inputs/id_test/targets.jsonl.gz",
+      "input_sha256": "b9e0941ec90f0811fd6e6668b77d678adc26662c445ef0f575dbebce4b6288ac",
+      "targets_sha256": "d632ed085da9187e65d24a921e93236f856a05e4ae622c3df8b2260f1fba5569"
+    },
+    "ood_size": {
+      "queries": 20000,
+      "directed_labels": 64427,
+      "queries_path": "<DATA_ROOT>/2dto2d/benchmark/MEGAN/adaptations/qmer7_minimal_v1/runs/eval_minloss_id_ood_20261112_lcg9313/inputs/ood_size/queries.jsonl",
+      "targets_path": "<DATA_ROOT>/2dto2d/benchmark/MEGAN/adaptations/qmer7_minimal_v1/runs/eval_minloss_id_ood_20261112_lcg9313/inputs/ood_size/targets.jsonl.gz",
+      "input_sha256": "eaa318e6bcd485413736181739efd92e931df7ac5a189fc3663a298a1cee05c1",
+      "targets_sha256": "6768126560e7297ee70ca51fb9b48f4852f5e2ce2e37873d2f560ad4fabd02e8"
+    },
+    "ood_element": {
+      "queries": 20000,
+      "directed_labels": 62436,
+      "queries_path": "<DATA_ROOT>/2dto2d/benchmark/MEGAN/adaptations/qmer7_minimal_v1/runs/eval_minloss_id_ood_20261112_lcg9313/inputs/ood_element/queries.jsonl",
+      "targets_path": "<DATA_ROOT>/2dto2d/benchmark/MEGAN/adaptations/qmer7_minimal_v1/runs/eval_minloss_id_ood_20261112_lcg9313/inputs/ood_element/targets.jsonl.gz",
+      "input_sha256": "c0d6afd0dbf6d570897e0aa2221a71620d2e68df745a3117b989f7c6a897945f",
+      "targets_sha256": "0b96802b1996527d5f72bcec4befc457c14b8905c1febfacbda51b0a49766655"
+    }
+  },
+  "K": [
+    1,
+    3,
+    5,
+    10,
+    20,
+    30,
+    50
+  ],
+  "Recall": "macro average over all queries",
+  "candidate_protocol": "valid nonempty whole-system identity; first occurrence dedup; no replenishment; no conservation filtering",
+  "unsupported_policy": "retain in denominator with empty candidate list",
+  "sampling_protocol": "temperature_then_draw; fixed 128 draws; first occurrence dedup",
+  "training_seeds": 1,
+  "note": "One trained checkpoint; do not label sampling replicates as independent training seeds",
+  "temperatures": [
+    0.7,
+    0.91,
+    1.183,
+    1.5379
+  ],
+  "draws_per_temperature": 32,
+  "sampling_seed": 2019,
+  "precision": "FP32, no AMP or TF32",
+  "workers": 8,
+  "decoder_batch": 32,
+  "seed_rule": "sha256(2019|query_id|temperature_index), first 15 hex digits; reset CPU torch RNG for each level",
+  "scoring_source_sha256": "73b1c5c1a3b6994e3eb583627bb57cb13ade4096d6fd1f694a1f1d88441fe46b",
+  "identity_source_sha256": "14d43777453391746f6360f338886da920c81176f0a6ec4e30f02c5017cef06e",
+  "scoring_changes": [
+    "Reuse MEGAN score_dataset, replace identity import with AST-extracted identical functions",
+    "Drop probability finiteness gate: NERF discrete outputs have no likelihood score; keep original draw order"
+  ],
+  "code_hashes": {
+    "<DATA_ROOT>/2dto2d/benchmark/NERF/model.py": "3fb7cdba7645eaed8c4e159b623ffa05dd2dbfe3c846b155e772e55f47626260",
+    "<DATA_ROOT>/2dto2d/benchmark/NERF/layer.py": "ea54fe1fef51cb0221b71837dfb8e6f9360ce43d70d348f258f785137cd11fbe",
+    "<DATA_ROOT>/2dto2d/benchmark/NERF/preprocess.py": "8d5019bce9f5866954d4d1c81989c7194ab74a5c6e6fd51930d13689b83fe13d",
+    "<DATA_ROOT>/2dto2d/benchmark/NERF/utils.py": "a15258826dd51cef433b98ece4e22d79becc44ce25b5e6fee43219fe51231285",
+    "<DATA_ROOT>/2dto2d/benchmark/NERF/dataset.py": "ca3a7f348c44c6e55f0bf0aaf6a5b2d0bed19a5439639e8a3abff7df512d2caf",
+    "<DATA_ROOT>/2dto2d/benchmark/NERF/config.py": "ef13b19e72824177d24a9ffcde41a95aeadd0f1deea864aa7d85301561aa7e60",
+    "<DATA_ROOT>/2dto2d/benchmark/NERF/audit_rdkit20260301_20261109/audit.py": "07250027ac8e6527b279cc2254062b0857ba6e9250551502aa6b7d78fdba3a15"
+  }
+}

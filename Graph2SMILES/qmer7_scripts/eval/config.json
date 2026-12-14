@@ -1,0 +1,42 @@
+{
+  "sets": {
+    "id": {
+      "export": "<DATA_ROOT>/2dto2d/benchmark/G2S/prepared/qmer_20261107_len64/export",
+      "binary": "<DATA_ROOT>/2dto2d/benchmark/G2S/prepared/qmer_20261107_len64/binaries/test_queries",
+      "queries": 73720,
+      "labels": 351114
+    },
+    "ood_size": {
+      "export": "<DATA_ROOT>/2dto2d/benchmark/G2S/runs/g2s_best137500_B128_20261111_01/export/ood_size",
+      "binary": "<DATA_ROOT>/2dto2d/benchmark/G2S/runs/g2s_best137500_B128_20261111_01/binaries/ood_size",
+      "queries": 20000,
+      "labels": 64427
+    },
+    "ood_element": {
+      "export": "<DATA_ROOT>/2dto2d/benchmark/G2S/runs/g2s_best137500_B128_20261111_01/export/ood_element",
+      "binary": "<DATA_ROOT>/2dto2d/benchmark/G2S/runs/g2s_best137500_B128_20261111_01/binaries/ood_element",
+      "queries": 20000,
+      "labels": 62436
+    }
+  },
+  "beam_size": 128,
+  "n_best": 128,
+  "ks": [
+    1,
+    3,
+    5,
+    10,
+    20,
+    30,
+    50
+  ],
+  "predict_max_len": 128,
+  "predict_batch_size": 1024,
+  "recall": "Mean over R of h_i(K)/d_i",
+  "ordering": "Raw rank; valid EOS chemistry; graph deduplication; no replenishment",
+  "unsupported_policy": "No vocabulary expansion or source UNK override; unsupported queries retained with zero hits",
+  "training_seed": 2025,
+  "selection_run": "<DATA_ROOT>/2dto2d/benchmark/G2S/runs/qmer_all160_eval_seed2025_20261115_01",
+  "checkpoint": "<DATA_ROOT>/2dto2d/benchmark/G2S/runs/qmer_scratch200k_seed2025_20261112_01/checkpoints/model.185000_147.pt",
+  "checkpoint_sha256": "b72b71e9fe3e6cca13256c64e4f9d6c6c4b137d05b031e9b99849739a36c9d8d"
+}

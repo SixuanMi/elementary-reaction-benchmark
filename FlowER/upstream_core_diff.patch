@@ -1,0 +1,501 @@
+diff --git a/eval_multiGPU.py b/eval_multiGPU.py
+index 3cd7603..7a9c9e1 100644
+--- a/eval_multiGPU.py
++++ b/eval_multiGPU.py
+@@ -86,6 +86,7 @@ def predict_batch(args, batch_idx, data_batch, model, flow, split, rand_matrix=N
+     # split_sample_batches = split_number(SAMPLE_BATCH, 1)
+     split_sample_batches = split_number(SAMPLE_BATCH, split)
+     
++    fixed_quantum = model.encode_quantum(data_batch)
+     big_traj_list = []
+     for sample_size in split_sample_batches:
+         src_data_indices = src_data_indices.repeat_interleave(sample_size, dim=0)
+@@ -102,8 +103,10 @@ def predict_batch(args, batch_idx, data_batch, model, flow, split, rand_matrix=N
+         y_emb_repeated = model.id2emb(y_repeated)
+         y_len_batch_repeated = y_len.repeat_interleave(sample_size, dim=0)
+         
++        quantum_repeated = None if fixed_quantum is None else tuple(
++            q.repeat_interleave(sample_size, dim=0) for q in fixed_quantum)
+         traj_list = torchdiffeq.odeint_adjoint(
+-            lambda t, x: model.forward(y_emb_repeated, y_len_batch_repeated, x, t),
++            lambda t, x: model.forward(y_emb_repeated, y_len_batch_repeated, x, t, x0_repeated, quantum=quantum_repeated),
+             x0_sample_repeated,
+             torch.linspace(0, 1, 2).to(args.device),
+             atol=1e-4,
+diff --git a/model/attn_encoder.py b/model/attn_encoder.py
+index 980940e..94d99e3 100644
+--- a/model/attn_encoder.py
++++ b/model/attn_encoder.py
+@@ -1,3 +1,4 @@
++from model.quantum_condition import QuantumCondition
+ import math
+ import torch
+ import torch.nn as nn
+@@ -295,10 +296,29 @@ class AttnEncoderXL(nn.Module):
+         self.rbf_linear = torch.nn.Sequential(*rbf_layers)
+         self.rbf_final_linear = torch.nn.Linear(self.rbf.dim, 1)
+ 
++        # Fixed initial reactant connectivity is a separate conditioning channel.
++        # Preserve the RNG stream and all original parameter initialization.
++        with torch.random.fork_rng(devices=[]):
++            self.initial_r_projection = nn.Linear(self.rbf.dim, self.d_model, bias=False)
++        nn.init.zeros_(self.initial_r_projection.weight)
++
++        self.quantum_enabled = bool(getattr(args, 'quantum_enabled', False))
++        if self.quantum_enabled:
++            with torch.random.fork_rng(devices=[]):
++                self.quantum_condition = QuantumCondition(self.d_model)
++
++    def encode_quantum(self, batch):
++        if not self.quantum_enabled:
++            return None
++        if not hasattr(batch, 'quantum_inputs'):
++            raise ValueError('Quantum model requires a verified reactant feature cache')
++        valid = sequence_mask(batch.src_lens)
++        return self.quantum_condition(*batch.quantum_inputs, valid)
++
+     def id2emb(self, src_token_id):
+         return self.atom_embedding(src_token_id)
+         
+-    def forward(self, src, lengths, bond_matrix, timestep):
++    def forward(self, src, lengths, bond_matrix, timestep, initial_r_matrix, quantum=None):
+         """adapt from onmt TransformerEncoder
+             src_token_id: (b, t, h)
+             lengths: (b,)
+@@ -321,6 +341,20 @@ class AttnEncoderXL(nn.Module):
+         
+         rel_emb = torch.cat((rbf_bond_matrix, timestep), dim=-1) # b, n, n, d
+ 
++        if initial_r_matrix.shape != bond_matrix.shape:
++            raise ValueError("Initial R and current BE matrices must have identical shapes")
++        initial_r_features = self.rbf(initial_r_matrix, matrix_masks)
++        rel_emb = rel_emb + self.initial_r_projection(initial_r_features)
++
++        if self.quantum_enabled:
++            if quantum is None:
++                raise ValueError('Missing fixed R quantum condition')
++            node_condition, pair_condition = quantum
++            src = src + node_condition
++            rel_emb = rel_emb + pair_condition
++        elif quantum is not None:
++            raise ValueError('R-only model must not consume quantum conditions')
++
+         # src = self.atom_embedding(src_token_id)
+         # h_place = (src_token_id == 1).float().unsqueeze(-1).repeat(1, 1, src.shape[-1])
+ 
+@@ -362,10 +396,8 @@ class AttnEncoderXL(nn.Module):
+         rbfw_ij = self.rel_emb_w(rel_emb).view(b, n, n)   # b,n,n,d @ d,1 -> b,n,n,1 -> b,n,n
+         out = a_ij + rbfw_ij
+ 
+-        for i in range(b):
+-            indices = torch.arange(n)
+-            out[i, indices, indices] = 0
+-            out[i].diagonal().add_(diag[i])
++        # Batched diagonal replacement avoids per-sample Python/CUDA launches.
++        out.diagonal(dim1=-2, dim2=-1).copy_(diag)
+ 
+         out = zero_center_output(out, matrix_masks)
+         out = (out + out.transpose(1, 2))
+diff --git a/model/quantum_condition.py b/model/quantum_condition.py
+new file mode 100644
+index 0000000..2f891d6
+--- /dev/null
++++ b/model/quantum_condition.py
+@@ -0,0 +1,38 @@
++"""Fixed reactant quantum conditions; seven node channels, one Mayer value.
++Inputs are standardized offline with TRAIN-ONLY statistics. Availability masks
++are separate from values; finite missing values must never imply observation.
++"""
++import torch
++from torch import nn
++
++NODE_FEATURES = ('mulliken_charge', 'd4_alpha', 'population_s', 'population_p',
++                 'population_d', 'local_softness_plus', 'local_softness_minus')
++
++class QuantumCondition(nn.Module):
++    def __init__(self, width):
++        super().__init__()
++        self.node = nn.Sequential(nn.Linear(14,128),nn.SiLU(),nn.Linear(128,width))
++        self.pair = nn.Sequential(nn.Linear(3,64),nn.SiLU(),nn.Linear(64,width))
++        # ID d populations are identically zero: avoid a random OOD-only effect.
++        with torch.no_grad():
++            self.node[0].weight[:,4].zero_()
++        for block in (self.node,self.pair):
++            nn.init.zeros_(block[-1].weight); nn.init.zeros_(block[-1].bias)
++
++    def forward(self, node, node_observed, mayer, pair_observed, same_fragment, valid):
++        # valid: real atoms, including explicit hydrogen; not bond existence.
++        b,n = valid.shape
++        if node.shape != (b,n,7) or node_observed.shape != node.shape:
++            raise ValueError('Expected node values/masks [B,N,7]')
++        if any(x.shape != (b,n,n) for x in (mayer,pair_observed,same_fragment)):
++            raise ValueError('Expected pair values/masks [B,N,N]')
++        # Check BEFORE encoding; never let NaN * 0 enter the network.
++        observed = node_observed.bool() & valid.unsqueeze(-1)
++        pairs = valid.unsqueeze(1) & valid.unsqueeze(2)
++        pair_observed = pair_observed.bool() & pairs
++        node = torch.where(observed,node,torch.zeros_like(node))
++        mayer = torch.where(pair_observed,mayer,torch.zeros_like(mayer))
++        # Finite checks belong to preprocessing/tests to avoid GPU synchronization.
++        h=self.node(torch.cat((node,observed.to(node.dtype)),dim=-1))
++        p=self.pair(torch.stack((mayer,pair_observed.to(mayer.dtype),same_fragment.to(mayer.dtype)),dim=-1))
++        return h.masked_fill(~valid.unsqueeze(-1),0),p.masked_fill(~pairs.unsqueeze(-1),0)
+diff --git a/settings.py b/settings.py
+index 654da00..11c5891 100644
+--- a/settings.py
++++ b/settings.py
+@@ -21,6 +21,8 @@ NUM_WORKERS = int(os.environ.get("NUM_WORKERS", 16))
+ MODEL_NAME = os.environ.get("MODEL_NAME")
+ 
+ class Args:
++    quantum_enabled = os.environ.get("FLOWER_QUANTUM", "0") == "1"
++    quantum_cache = os.environ.get("FLOWER_QUANTUM_CACHE", "")
+     # train #
+     model_name = MODEL_NAME
+     exp_name = EXP_NAME
+diff --git a/train.py b/train.py
+index 9d9d802..880cde3 100644
+--- a/train.py
++++ b/train.py
+@@ -42,6 +42,7 @@ def init_model(args):
+         log_rank_0(f"Loading pretrained state from {args.load_from}")
+         state = torch.load(args.load_from, map_location=torch.device("cpu"))
+         pretrain_args = state["args"]
++        pretrain_args.quantum_enabled = bool(state.get("quantum_enabled", False))
+         pretrain_args.local_rank = args.local_rank
+ 
+         graph_attn_model = AttnEncoderXL(pretrain_args)
+@@ -53,7 +54,9 @@ def init_model(args):
+     else:
+         graph_attn_model = AttnEncoderXL(args)
+         flow_model = ConditionalFlowMatcher(args)
+-        for p in graph_attn_model.parameters():
++        for name, p in graph_attn_model.named_parameters():
++            if name.startswith(("initial_r_projection.", "quantum_condition.")):
++                continue  # Keep the new conditioning channel zero-initialized.
+             if p.dim() > 1 and p.requires_grad:
+                 xavier_uniform_(p)
+ 
+@@ -193,7 +196,8 @@ def main(args):
+             if hasattr(model, "module"):
+                 model = model.module        # unwrap DDP attn_model to enable accessing attn_model func directly
+             y_emb = model.id2emb(y)
+-            vt = model(y_emb, y_len, xt, t)
++            quantum = model.encode_quantum(train_batch)
++            vt = model(y_emb, y_len, xt, t, x0, quantum=quantum)
+ 
+             loss = (vt - ut) * matrix_masks
+             loss = torch.sum((loss) ** 2) / loss.shape[0]
+@@ -239,6 +243,7 @@ def main(args):
+                 if scheduler is not None:
+                     state = {
+                         "args": args,
++                        "quantum_enabled": bool(getattr(args,"quantum_enabled",False)),
+                         "total_step": total_step,
+                         "state_dict": model.state_dict(),
+                         "optimizer": optimizer.state_dict(),
+@@ -247,6 +252,7 @@ def main(args):
+                 else:
+                     state = {
+                         "args": args,
++                        "quantum_enabled": bool(getattr(args,"quantum_enabled",False)),
+                         "total_step": total_step,
+                         "state_dict": model.state_dict(),
+                         "optimizer": optimizer.state_dict(),
+diff --git a/utils/data_utils.py b/utils/data_utils.py
+index 37278e1..531682b 100644
+--- a/utils/data_utils.py
++++ b/utils/data_utils.py
+@@ -1,3 +1,4 @@
++import os
+ import torch
+ from torch.utils.data import Dataset
+ from rdkit import Chem
+@@ -175,14 +176,18 @@ class ReactionBatch:
+         self.tgt_smiles_list = tgt_smiles_list
+ 
+     def to(self, device):
+-        self.src_data_indices = self.src_data_indices.to(device)
+-        self.src_token_ids = self.src_token_ids.to(device)
+-        self.src_lens = self.src_lens.to(device)
+-        self.src_matrices = self.src_matrices.to(device)
+-        self.tgt_matrices = self.tgt_matrices.to(device)
+-        self.matrix_masks = self.matrix_masks.to(device)
++        if hasattr(self, "quantum_inputs"):
++            self.quantum_inputs = tuple(x.to(device, non_blocking=True) for x in self.quantum_inputs)
++        self.src_data_indices = self.src_data_indices.to(device, non_blocking=True)
++        self.src_token_ids = self.src_token_ids.to(device, non_blocking=True)
++        self.src_lens = self.src_lens.to(device, non_blocking=True)
++        self.src_matrices = self.src_matrices.to(device, non_blocking=True)
++        self.tgt_matrices = self.tgt_matrices.to(device, non_blocking=True)
++        self.matrix_masks = self.matrix_masks.to(device, non_blocking=True)
+ 
+     def pin_memory(self):
++        if hasattr(self, "quantum_inputs"):
++            self.quantum_inputs = tuple(x.pin_memory() for x in self.quantum_inputs)
+         self.src_data_indices = self.src_data_indices.pin_memory()
+         self.src_token_ids = self.src_token_ids.pin_memory()
+         self.src_lens = self.src_lens.pin_memory()
+@@ -264,7 +269,7 @@ class ReactionDataset(Dataset):
+ 
+     def parse_data_parallel(self):
+ 
+-        p = Pool(cpu_count())
++        p = Pool(min(cpu_count(), int(os.environ.get("FLOWER_PARSE_WORKERS", "16"))))
+         results = p.imap(process_smiles, ((smiles) for smiles in self.smiles_list))
+         p.close()
+         p.join()
+@@ -402,4 +407,7 @@ class ReactionDataset(Dataset):
+             tgt_smiles_list=tgt_smiles_batch
+         )
+         
++        if getattr(self.args, 'quantum_enabled', False):
++            from utils.quantum_cache import load_batch
++            reaction_batch.quantum_inputs = load_batch(self.args.quantum_cache, src_smiles_batch, max_len)
+         return reaction_batch
+diff --git a/utils/quantum_cache.py b/utils/quantum_cache.py
+new file mode 100644
+index 0000000..0320b09
+--- /dev/null
++++ b/utils/quantum_cache.py
+@@ -0,0 +1,45 @@
++"""Read-only SQLite cache, keyed by exact fixed R-only mapped input.
++Arrays: node[N,7], node_observed[N,7], mayer[N,N], pair_observed[N,N],
++same_fragment[N,N]. Float32 values standardized using train-only statistics.
++A manifest is mandatory; absence of a key is an error, never an all-zero R.
++"""
++import io,json,os,sqlite3
++from functools import lru_cache
++import numpy as np
++import torch
++
++@lru_cache(maxsize=8)
++def connection(path,pid):
++    con=sqlite3.connect('file:'+os.path.abspath(path)+'?mode=ro',uri=True)
++    row=con.execute("SELECT value FROM metadata WHERE key='manifest'").fetchone()
++    if row is None:raise ValueError('Missing quantum cache manifest')
++    m=json.loads(row[0])
++    if m.get('schema')!='flower-quantum-seven-v1' or not m.get('ready'):
++        raise ValueError('Quantum cache is not ready')
++    if m.get('node_features')!=['mulliken_charge','d4_alpha','population_s','population_p','population_d','local_softness_plus','local_softness_minus']:
++        raise ValueError('Feature order mismatch')
++    if m.get('normalizer_fit_split')!='train':raise ValueError('Normalizer must be fit on train only')
++    return con
++
++@lru_cache(maxsize=2048)
++def record(path,pid,smi):
++    row=connection(path,pid).execute('SELECT arrays FROM features WHERE r_smiles=?',(smi,)).fetchone()
++    if row is None:raise KeyError('R is missing from quantum cache: '+smi)
++    with np.load(io.BytesIO(row[0]),allow_pickle=False) as z:
++        out=[np.array(z[k]) for k in ['node','node_observed','mayer','pair_observed','same_fragment']]
++    n=len(out[0]);assert out[0].shape==out[1].shape==(n,7)
++    assert all(x.shape==(n,n) for x in out[2:])
++    assert all(np.isfinite(x).all() for x in out)
++    assert np.allclose(out[2],out[2].T,atol=1e-6)
++    assert np.array_equal(out[3],out[3].T) and np.array_equal(out[4],out[4].T)
++    return out
++
++def load_batch(path,smiles,max_len):
++    if not path:raise ValueError('FLOWER_QUANTUM_CACHE must be set')
++    batch=[[] for _ in range(5)]
++    for smi in smiles:
++        arrays=record(path,os.getpid(),smi);n=len(arrays[0]);assert n<=max_len
++        for i,x in enumerate(arrays):
++            pad=((0,max_len-n),(0,0)) if i<2 else ((0,max_len-n),(0,max_len-n))
++            batch[i].append(np.pad(x,pad))
++    return tuple(torch.from_numpy(np.stack(v)).to(torch.float32 if i in (0,2) else torch.bool) for i,v in enumerate(batch))
+diff --git a/utils/quantum_features.py b/utils/quantum_features.py
+new file mode 100644
+index 0000000..9abb745
+--- /dev/null
++++ b/utils/quantum_features.py
+@@ -0,0 +1,75 @@
++"""R-only descriptor assembly. No product, reaction ID or labels accepted.
++One fixed conformer per isolated fragment: minimum q0 energy among qc_status=0;
++if unavailable, minimum non-error record, masking reviewed Mulliken/Mayer.
++This deterministic archived-pool policy does NOT certify R-only pool provenance.
++"""
++import h5py,numpy as np
++from rdkit import Chem
++PS=Chem.SmilesParserParams();PS.removeHs=False
++
++def parse(s):
++ m=Chem.MolFromSmiles(s,PS)
++ if m is None:raise ValueError('Invalid graph')
++ return m
++
++def key(m):
++ m=Chem.Mol(m);Chem.RemoveStereochemistry(m)
++ for a in m.GetAtoms():a.SetAtomMapNum(0)
++ return Chem.MolToSmiles(m,isomericSmiles=True,allHsExplicit=True)
++
++class DescriptorSource:
++ def __init__(self,path):
++  self.h=h5py.File(path,'r');self.s=self.h['species'];self.c=self.h['conformers']
++  assert self.h.attrs['features_complete']
++  # Canonical SMILES are runtime-dependent, not cross-version identifiers.
++  # Canonicalize BOTH source and query graphs in the current RDKit runtime.
++  # Fail on collisions rather than silently selecting another species' features.
++  self.index={};self.lookup_audit={'species':0,'rewritten_keys':0}
++  for i,v in enumerate(self.s['canonical_smiles'][:]):
++   original=v.decode();runtime_key=key(parse(original))
++   if runtime_key in self.index:
++    raise ValueError('Runtime canonicalization collision between species '+str((self.index[runtime_key],i)))
++   self.index[runtime_key]=i
++   self.lookup_audit['species']+=1
++   self.lookup_audit['rewritten_keys']+=int(runtime_key!=original)
++  print('QUANTUM_SPECIES_INDEX',self.lookup_audit,flush=True)
++  # Small metadata arrays stay in RAM; avoid repeated network HDF5 scalar reads.
++  self.meta={k:self.c[k][:] for k in ['qc_status','energy_Eh','atom_offsets','bond_offsets','feature_status','fukui_available','global_softness_Eh_inv']}
++  self.conformer_offsets=self.s['conformer_offsets'][:]
++ def close(self):self.h.close()
++ def assemble(self,r_smiles):
++  r=parse(r_smiles);n=r.GetNumAtoms()
++  assert sorted(a.GetAtomMapNum() for a in r.GetAtoms())==list(range(1,n+1))
++  node=np.zeros((n,7),dtype='f4');nm=np.zeros((n,7),bool)
++  pair=np.zeros((n,n),dtype='f4');pm=np.zeros((n,n),bool);same=np.zeros((n,n),bool);records=[]
++  for frag in Chem.GetMolFrags(r,asMols=True,sanitizeFrags=True):
++   sid=self.index[key(frag)];a,b=self.conformer_offsets[sid:sid+2]
++   status=self.meta['qc_status'][a:b];energy=self.meta['energy_Eh'][a:b]
++   good=np.flatnonzero((status==0)&np.isfinite(energy));fallback=False
++   if not len(good):good=np.flatnonzero((status!=2)&np.isfinite(energy));fallback=True
++   if not len(good):raise ValueError('No usable conformer for species '+str(sid))
++   row=int(a+good[np.argmin(energy[good])])
++   reference=parse(self.s['canonical_aam_smiles'][sid].decode());target=Chem.Mol(frag)
++   for mol in [reference,target]:
++    Chem.RemoveStereochemistry(mol)
++   match=reference.GetSubstructMatch(target,useChirality=False)
++   assert len(match)==frag.GetNumAtoms()==reference.GetNumAtoms()
++   order=[];dest=[]
++   for i,j in enumerate(match):
++    x=frag.GetAtomWithIdx(i);y=reference.GetAtomWithIdx(j)
++    assert (x.GetAtomicNum(),x.GetIsotope(),x.GetFormalCharge(),x.GetNumRadicalElectrons())==(y.GetAtomicNum(),y.GetIsotope(),y.GetFormalCharge(),y.GetNumRadicalElectrons())
++    dest.append(x.GetAtomMapNum()-1);order.append(y.GetAtomMapNum()-1)
++   u,v=map(int,self.meta['atom_offsets'][row:row+2]);bu,bv=map(int,self.meta['bond_offsets'][row:row+2])
++   q=self.c['atomic_charge'][u:v];alpha=self.c['atomic_polarizability_d4_au'][u:v]
++   spd=self.c['mulliken_population_spd'][u:v];f=self.c['fukui'][u:v];soft=self.meta['global_softness_Eh_inv'][row]
++   values=np.column_stack([q,alpha,spd,f*soft]);observed=np.isfinite(values)
++   fs=self.meta['feature_status'][row];fa=self.meta['fukui_available'][row]
++   observed[:,0]&=not fallback;observed[:,1]&=fs[0]==0;observed[:,2:5]&=fs[1]==0
++   observed[:,5]&=bool(fa[0]) and fs[3]==0;observed[:,6]&=bool(fa[1]) and fs[3]==0
++   node[dest]=np.where(observed,values,0)[order];nm[dest]=observed[order]
++   w=self.c['bond_order'][bu:bv].reshape(v-u,v-u);w=w[np.ix_(order,order)]
++   assert np.allclose(w,w.T,atol=1e-6,equal_nan=True)
++   wm=np.isfinite(w)&~np.eye(len(dest),dtype=bool)&(not fallback)
++   ix=np.ix_(dest,dest);pair[ix]=np.where(wm,w,0);pm[ix]=wm;same[ix]=True
++   records.append({'species_row':int(sid),'conformer_row':row,'review_fallback':fallback,'input_to_species_atom':list(zip(dest,order))})
++  return {'node':node,'node_observed':nm,'mayer':pair,'pair_observed':pm,'same_fragment':same},records
+diff --git a/utils/r_only_adapter.py b/utils/r_only_adapter.py
+new file mode 100644
+index 0000000..b3b6fc4
+--- /dev/null
++++ b/utils/r_only_adapter.py
+@@ -0,0 +1,90 @@
++"""R-only public input, preserving explicit H/isotopes/radicals; maps are metadata.
++
++Requires the pinned RDKit runtime. No public-input function accepts a P label.
++"""
++import hashlib,json,ast
++from rdkit import Chem
++SCHEMA='qmer7-r-only-graph-v1'
++
++def parse(smiles):
++    p=Chem.SmilesParserParams();p.removeHs=False
++    m=Chem.MolFromSmiles(smiles,p)
++    if m is None:raise ValueError('SMILES failed sanitized parsing')
++    return m
++
++def atom_features(a):
++    return [a.GetAtomicNum(),a.GetIsotope(),a.GetFormalCharge(),a.GetNumRadicalElectrons(),
++            a.GetNumExplicitHs(),a.GetNumImplicitHs(),int(a.GetIsAromatic())]
++
++def mapped_signature(m):
++    atoms=sorted((a.GetAtomMapNum(),*atom_features(a)) for a in m.GetAtoms())
++    bonds=sorted((min(b.GetBeginAtom().GetAtomMapNum(),b.GetEndAtom().GetAtomMapNum()),
++                  max(b.GetBeginAtom().GetAtomMapNum(),b.GetEndAtom().GetAtomMapNum()),
++                  b.GetBondTypeAsDouble()) for b in m.GetBonds())
++    return atoms,bonds
++
++def parse_atom_output_order(raw, natoms):
++    # RDKit releases differ on whether the bracketed list has a trailing comma.
++    # literal_eval handles both forms without evaluating executable code.
++    order=ast.literal_eval(raw)
++    if not isinstance(order,list) or any(type(i) is not int for i in order):
++        raise ValueError('Atom output order must be an integer list')
++    if sorted(order)!=list(range(natoms)):
++        raise ValueError('Atom output order is not a complete permutation')
++    return order
++
++def canonical_graph(m):
++    x=Chem.Mol(m);Chem.RemoveStereochemistry(x)
++    for a in x.GetAtoms():a.SetAtomMapNum(0)
++    s=Chem.MolToSmiles(x,canonical=True,isomericSmiles=True,allHsExplicit=True)
++    order=parse_atom_output_order(x.GetProp('_smilesAtomOutputOrder'), x.GetNumAtoms())
++    y=parse(s)
++    # Compare every original atom in actual SMILES output order to its readback.
++    # This detects silent loss of a radical or isotope, not just total inventory.
++    assert len(order)==x.GetNumAtoms()==y.GetNumAtoms()
++    atoms=[atom_features(x.GetAtomWithIdx(i)) for i in order]
++    assert atoms==[atom_features(a) for a in y.GetAtoms()], 'per-atom state changed in map-free roundtrip'
++    inverse={old:new for new,old in enumerate(order)}
++    bonds=sorted([min(inverse[b.GetBeginAtomIdx()],inverse[b.GetEndAtomIdx()]),
++                  max(inverse[b.GetBeginAtomIdx()],inverse[b.GetEndAtomIdx()]),b.GetBondTypeAsDouble()]
++                 for b in x.GetBonds())
++    actual=sorted([min(b.GetBeginAtomIdx(),b.GetEndAtomIdx()),max(b.GetBeginAtomIdx(),b.GetEndAtomIdx()),b.GetBondTypeAsDouble()] for b in y.GetBonds())
++    assert bonds==actual,'bond graph changed in map-free roundtrip'
++    return {'schema':SCHEMA,'smiles':s,'atoms':atoms,'bonds':bonds}
++
++def input_hash(public_input):
++    return hashlib.sha256(json.dumps(public_input,sort_keys=True,separators=(',',':')).encode()).hexdigest()
++
++def build_query_input(R_smiles):
++    """Only R enters this function; atom-map labels are never model features."""
++    return canonical_graph(parse(R_smiles))
++
++def align_archived_pair(R_mapped,P_mapped,query_canonical_smiles):
++    """Return fixed R input and P alignment to its atom indices, from R only.
++
++    The public graph must use build_query_input(query_canonical_smiles). The
++    bookkeeping maps on returned SMILES are atom indices+1, not learned features.
++    Symmetry tie-breaking uses the original R traversal only, never the P graph.
++    """
++    r=parse(R_mapped);p=parse(P_mapped);template=parse(query_canonical_smiles)
++    public=canonical_graph(r)
++    assert public['smiles']==query_canonical_smiles
++    assert all(a.GetAtomMapNum()>0 for a in r.GetAtoms())
++    maps=[a.GetAtomMapNum() for a in r.GetAtoms()];assert len(set(maps))==len(maps)
++    assert sorted((a.GetAtomMapNum(),a.GetAtomicNum(),a.GetIsotope()) for a in r.GetAtoms())==sorted((a.GetAtomMapNum(),a.GetAtomicNum(),a.GetIsotope()) for a in p.GetAtoms())
++    x=Chem.Mol(r)
++    for a in x.GetAtoms():a.SetAtomMapNum(0)
++    Chem.RemoveStereochemistry(x)
++    # Match order depends only on template and R; P is consulted after this.
++    match=x.GetSubstructMatch(template,useChirality=False)
++    assert len(match)==template.GetNumAtoms()==x.GetNumAtoms()
++    assert all(atom_features(template.GetAtomWithIdx(i))==atom_features(x.GetAtomWithIdx(j)) for i,j in enumerate(match))
++    old_map_to_input={r.GetAtomWithIdx(old).GetAtomMapNum():i for i,old in enumerate(match)}
++    for a in p.GetAtoms():a.SetAtomMapNum(old_map_to_input[a.GetAtomMapNum()]+1)
++    Chem.RemoveStereochemistry(p)
++    fixed=Chem.Mol(template)
++    for i,a in enumerate(fixed.GetAtoms()):a.SetAtomMapNum(i+1)
++    return {'public_input':public,'input_sha256':input_hash(public),
++            'R_bookkeeping_smiles':Chem.MolToSmiles(fixed,canonical=False,isomericSmiles=True,allHsExplicit=True),
++            'P_aligned_smiles':Chem.MolToSmiles(p,canonical=True,isomericSmiles=True,allHsExplicit=True),
++            'original_R_atom_map_to_input_atom':old_map_to_input}
+diff --git a/utils/train_utils.py b/utils/train_utils.py
+index 2349d13..8b7a92b 100644
+--- a/utils/train_utils.py
++++ b/utils/train_utils.py
+@@ -21,11 +21,11 @@ def param_count(model: nn.Module) -> int:
+ 
+ 
+ def param_norm(m):
+-    return math.sqrt(sum([p.norm().item() ** 2 for p in m.parameters()]))
++    return torch.linalg.vector_norm(torch.stack([p.norm() for p in m.parameters()])).item()
+ 
+ 
+ def grad_norm(m):
+-    return math.sqrt(sum([p.grad.norm().item() ** 2 for p in m.parameters() if p.grad is not None]))
++    return torch.linalg.vector_norm(torch.stack([p.grad.norm() for p in m.parameters() if p.grad is not None])).item()
+ 
+ 
+ def get_lr(optimizer):

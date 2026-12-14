@@ -1,0 +1,94 @@
+diff --git a/bin/eval.py b/bin/eval.py
+index c23d0ef..4b19f93 100644
+--- a/bin/eval.py
++++ b/bin/eval.py
+@@ -120,9 +120,9 @@ def evaluate_megan(save_path: str, beam_size: int = 10, max_gen_steps: int = 16,
+     model.load_state_dict(checkpoint['model'])
+     model.eval()
+ 
+-    split_ind = np.argwhere(split_df[split_key] == 1).flatten()
++    split_ind = np.argwhere(np.asarray(split_df[split_key] == 1)).flatten()
+     if 'class' in meta_df:
+-        split_ind = np.argwhere((split_df[split_key] == 1) & (meta_df['class'] == 1)).flatten()
++        split_ind = np.argwhere(np.asarray((split_df[split_key] == 1) & (meta_df['class'] == 1))).flatten()
+ 
+     np.random.shuffle(split_ind)
+     logger.info(f"Evaluating on {len(split_ind)} samples from {split_key}")
+diff --git a/bin/train.py b/bin/train.py
+index a0be84b..8108e8b 100644
+--- a/bin/train.py
++++ b/bin/train.py
+@@ -10,13 +10,7 @@ import logging
+ import os
+ from shutil import copyfile
+ 
+-import tensorflow as tf
+-
+-# shut down logs from tensorboard
+-os.environ["TF_CPP_MIN_LOG_LEVEL"] = "2"
+-
+-# this makes tensorflow use CPU, which saves some GPU RAM
+-tf.config.experimental.set_visible_devices([], 'GPU')
++# TensorBoard logging uses torch.utils.tensorboard; TensorFlow is not required.
+ 
+ from collections import Counter
+ 
+@@ -280,8 +274,8 @@ def train_megan(
+         train_ind = train_ind & (metadata['path_i'] == 0)
+         valid_ind = valid_ind & (metadata['path_i'] == 0)
+ 
+-    train_ind = np.argwhere(train_ind).flatten()
+-    valid_ind = np.argwhere(valid_ind).flatten()
++    train_ind = np.argwhere(np.asarray(train_ind)).flatten()
++    valid_ind = np.argwhere(np.asarray(valid_ind)).flatten()
+ 
+     logger.info(f"Training on chunk of {len(train_ind)} training samples and {len(valid_ind)} valid samples")
+     if train_samples_per_epoch == -1:
+diff --git a/src/feat/megan_graph.py b/src/feat/megan_graph.py
+index af3a7bc..089d907 100644
+--- a/src/feat/megan_graph.py
++++ b/src/feat/megan_graph.py
+@@ -185,7 +185,7 @@ class MeganTrainingSamplesFeaturizer(ReactionFeaturizer):
+         logger.info("Max. number of nodes: {}".format(max_n_nodes))
+ 
+         # we do not featurize test set for training
+-        all_inds = np.argwhere(split['test'] == 0).flatten()
++        all_inds = np.argwhere(np.asarray(split['test'] == 0)).flatten()
+ 
+         # shuffle indices for featurization in multiple threads
+         np.random.shuffle(all_inds)
+diff --git a/src/model/utils.py b/src/model/utils.py
+index 0f696df..98c2940 100644
+--- a/src/model/utils.py
++++ b/src/model/utils.py
+@@ -2,7 +2,7 @@
+ """
+ Common functions for models
+ """
+-import tensorflow
++from torch.utils.tensorboard import SummaryWriter
+ import torch
+ from torch.autograd import Variable
+ 
+@@ -38,14 +38,13 @@ class DumpTensorflowSummaries:
+     @property
+     def file_writer(self):
+         if not hasattr(self, '_file_writer'):
+-            self._file_writer = tensorflow.summary.create_file_writer(self._save_path)
++            self._file_writer = SummaryWriter(log_dir=self._save_path)
+         return self._file_writer
+ 
+     def on_epoch_end(self, epoch, logs=None):
+-        with self.file_writer.as_default():
+-            for key, value in logs.items():
+-                try:
+-                    tensorflow.summary.scalar(key, value, step=epoch * self.multiplier)
+-                except Exception as e:
+-                    logger.warning(str(e))
+-            self.file_writer.flush()
++        for key, value in (logs or {}).items():
++            try:
++                self.file_writer.add_scalar(key, value, global_step=epoch * self.multiplier)
++            except Exception as e:
++                logger.warning(str(e))
++        self.file_writer.flush()

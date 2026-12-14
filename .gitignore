@@ -1,0 +1,24 @@
+# Exclude large pretrained weight binaries from GitHub commits.
+# Distribute checkpoints via Zenodo / Hugging Face / Figshare and verify with verify_checkpoints.py.
+**/checkpoints/**/*.pt
+**/checkpoints/**/*.pth
+**/checkpoints/**/*.bin
+**/checkpoints/**/*.data-*
+**/checkpoints/**/*.index
+**/checkpoints/**/*.meta
+
+# Keep small vocabulary and config metadata under checkpoints/
+!Graph2SMILES/checkpoints/vocab_smiles.txt
+!MEGAN/checkpoints/vocab/**
+
+# Runtime / build artifacts
+__pycache__/
+*.py[cod]
+*.egg-info/
+.DS_Store
+runs/
+work/
+outputs/
+*.partial
+*.tmp
+*.log

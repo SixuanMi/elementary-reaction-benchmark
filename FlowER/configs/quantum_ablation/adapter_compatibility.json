@@ -1,0 +1,8 @@
+{
+  "parser_valid_formats": 3,
+  "parser_rejections": 4,
+  "real_graph_regressions": 300,
+  "source_adapter_sha256": "ce4d02635d8e8daf754ca21a9b8a64cf266c9b78357eb8575ba286a3251d0f61",
+  "shared_source_unchanged": true,
+  "new_image": "flower-qmer7-rdkit2026031"
+}

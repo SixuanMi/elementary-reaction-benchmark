@@ -1,0 +1,54 @@
+{
+  "runs": [
+    {
+      "seed": 2025,
+      "completed_epochs": 200,
+      "final_step": 1642200,
+      "checked": 111,
+      "best": {
+        "step": 1485000,
+        "loss": 3.277644903768205,
+        "path": "<DATA_ROOT>/2dto2d/benchmark/FlowER/runs/r_only_resume200_20261130/2025/r_only/checkpoints/model.1485000_98.pt"
+      },
+      "last": {
+        "step": 1642200,
+        "loss": 3.283179710834108,
+        "path": "<DATA_ROOT>/2dto2d/benchmark/FlowER/runs/r_only_resume200_20261130/2025/r_only/checkpoints/last.pt"
+      }
+    },
+    {
+      "seed": 2026,
+      "completed_epochs": 200,
+      "final_step": 1642200,
+      "checked": 111,
+      "best": {
+        "step": 1485000,
+        "loss": 3.2762110200438426,
+        "path": "<DATA_ROOT>/2dto2d/benchmark/FlowER/runs/r_only_resume200_20261130/2026/r_only/checkpoints/model.1485000_98.pt"
+      },
+      "last": {
+        "step": 1642200,
+        "loss": 3.2781440761809986,
+        "path": "<DATA_ROOT>/2dto2d/benchmark/FlowER/runs/r_only_resume200_20261130/2026/r_only/checkpoints/last.pt"
+      }
+    },
+    {
+      "seed": 2027,
+      "completed_epochs": 200,
+      "final_step": 1642200,
+      "checked": 111,
+      "best": {
+        "step": 1470000,
+        "loss": 3.276757405778603,
+        "path": "<DATA_ROOT>/2dto2d/benchmark/FlowER/runs/r_only_resume200_20261130/2027/r_only/checkpoints/model.1470000_97.pt"
+      },
+      "last": {
+        "step": 1642200,
+        "loss": 3.2795143871518166,
+        "path": "<DATA_ROOT>/2dto2d/benchmark/FlowER/runs/r_only_resume200_20261130/2027/r_only/checkpoints/last.pt"
+      }
+    }
+  ],
+  "mean": 3.27687110986355,
+  "sample_sd": 0.0007236726455713553
+}

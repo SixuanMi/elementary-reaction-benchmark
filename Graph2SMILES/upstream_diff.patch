@@ -1,0 +1,1315 @@
+diff --git a/BENCHMARK_FIXES.md b/BENCHMARK_FIXES.md
+new file mode 100644
+index 0000000..7db560e
+--- /dev/null
++++ b/BENCHMARK_FIXES.md
+@@ -0,0 +1,131 @@
++# Benchmark interface, decoding and evaluation fixes
++
++Base commit: `1b87f9ffdb739346b94853dfe8e5d63ac0198a38`.
++Branch: `benchmark/interface-decoding-evaluation-fixes`.
++
++This branch changes data contracts, decoder-cache correctness and evaluation.
++It does not change atom feature categories, model dimensions, optimizer/loss,
++gradient accumulation, precision, training budgets or sampling.
++
++## Changes and evidence
++
++1. `preprocess.py` builds a new vocabulary from train R/P only. Missing vocabularies,
++   duplicates and missing special tokens fail. Existing vocabulary reuse is explicit.
++   `benchmark_prepare.py` independently builds and hashes a train-only vocabulary.
++2. Empty source/true target, row mismatch and overlength fail instead of becoming CC
++   or truncated labels. Default canonicalization no longer trims small molecules.
++   Pool results are consumed before join, and workers terminate on failure.
++   Export records failed row IDs; incomplete directories lack `READY`.
++3. `predict.py` removes only a real terminal EOS, and writes `.jsonl` raw candidates
++   with IDs, rank, score and termination state. Nonfinite scores become JSON null.
++   Existing results are never silently reused. Incomplete output has `.partial` suffix.
++   Each new native training checkpoint records its vocabulary SHA256.
++4. `benchmark_score.py` replaces legacy `--do_score` (which now fails with guidance).
++   Unique R is predicted once against all its labels. Missing/unencodable queries
++   remain in the full gold denominator. Complete fragment multiplicity, hydrogen,
++   charge, isotope and radical identity are retained. CC is a normal valid product.
++5. Decoder cache is reordered whenever beam_size > 1, including before any EOS.
++6. Empty bond features/adjacency have shape `(0, 11)`, matching nonempty arrays.
++
++The core cache/zero-edge changes already passed controlled 4090 tests before this
++branch. Branch-level tests additionally exercise native train -> predict -> scorer.
++Tests exclude generated PAD/SOS only in the numerical cache comparator; production
++decoding is unchanged in that respect. Full special-token semantics are not claimed
++to be completely verified by that comparator.
++
++## Identity runtime and source
++
++`qmer_adapter.py` is vendored from the frozen
++`QMER-7-2.3M_query_cold_no_strict_spectators_20261104/r_only_adapter.py`.
++The one compatibility edit parses RDKit's `_smilesAtomOutputOrder` with
++`ast.literal_eval`: RDKit 2024 emits a trailing comma, while 2026 emits JSON.
++The atom order and hashing rules are unchanged.
++
++Before applying that adapter, `benchmark_io.endpoint` uses `Chem.AddHs` to expand
++implicit/bracket H into the benchmark's complete explicit-H graph. Thus CC and its
++fully explicit-H spelling match; fragment multiplicity/isotopes/radicals do not
++collapse. Existing fully explicit QMER endpoints must match the upstream adapter
++exactly. Both adapter hash and this identity policy are bound in export manifests.
++
++Formal chemistry export/scoring defaults to **RDKit 2026.03.1**, as used by the
++existing benchmark. These commands have no Torch dependency and can use a separate
++identity-runtime interpreter. Model featurization/training continues to use the
++saved G2S image's RDKit 2024.03.3. Cross-version model feature coverage is a separate
++data audit, not silently waived by these fixes. Synthetic image tests explicitly
++select RDKit 2024.03.3 and do not constitute formal benchmark evaluation.
++
++## Workflow (fresh output directories)
++
++Use the existing frozen CSV split; do not regenerate reverse reactions or remove
++more fragments. Currently train contains 2,808,778 directed rows, not 2M train rows.
++Only `R_unmapped_smiles` / `P_unmapped_smiles` enter export; archived pre-spectator
++`source_reaction_smiles` is not input. Train-P visibility is also checked against
++held-out R, matching this query-cold split's fit policy.
++
++```bash
++# Identity interpreter: RDKit 2026.03.1; no Torch required.
++python benchmark_prepare.py --train /data/train.csv.gz --val /data/val.csv.gz \
++  --test /data/test.csv.gz --output /work/export
++
++# Model interpreter: /root/miniforge3/envs/g2s/bin/python in the saved image.
++python benchmark_binarize.py --export /work/export --split train --output /work/train
++python benchmark_binarize.py --export /work/export --split val --output /work/val
++python benchmark_binarize.py --export /work/export --split val --queries --output /work/val_queries
++python benchmark_binarize.py --export /work/export --split test --queries --output /work/test_queries
++```
++
++Train/val supervised encoding is strict: target OOV or overlength stops and leaves
++gold unchanged. Export's sequence audits identify rows. This branch does not silently
++replace validation targets with UNK. A further diagnostic-only target-UNK policy,
++if needed by actual data, must be chosen explicitly.
++
++R-only query encoding records every query in `query_status.jsonl`, and writes an
++NPZ for the encodable subset with an explicit `encoded_queries.jsonl`. Targets
++are EOS-only dummy arrays. Optional `--allow-source-unk` affects auxiliary source
++token IDs only; graph construction still reads the original complete source.
++OOV is recorded either way. With zero encodable queries no NPZ is produced; score
++an empty prediction JSONL against the full gold manifest to retain zero hits.
++
++Train with the agreed release configuration, supplying the exported vocabulary
++and supervised NPZ paths. This branch does not choose a new training configuration.
++The existing checkpoint remains weights+args, with vocabulary hash added; **full
++optimizer/RNG resume is not implemented**. Do not call that a resumable checkpoint.
++
++```bash
++python predict.py --do_predict --model g2s_series_rel --task reaction_prediction \
++  --load_from /work/checkpoint.pt --test_bin /work/test_queries/queries.npz \
++  --query_manifest /work/test_queries/encoded_queries.jsonl \
++  --result_file /work/prediction.txt --batch_type tokens --predict_batch_size 4096 \
++  --beam_size 30 --n_best 30 --temperature 1 --predict_max_len 512
++
++# Back in the identity runtime:
++python benchmark_score.py --gold /work/export/test-gold.jsonl \
++  --predictions /work/prediction.txt.jsonl --prediction-meta /work/prediction.txt.meta.json \
++  --export-manifest /work/export/manifest.json --output /work/scores.json --budget 30
++```
++
++Default scoring accepts finite, EOS-completed, parseable candidates, then graph-
++deduplicates in raw rank order and takes K. Rejected/duplicate candidates consume
++the raw budget; no search replenishment. Optional `--allow-unfinished` is an explicit
++protocol override recorded in results. Metrics are MacroRecall, MicroRecall, Hit,
++and Fill for the requested K (which cannot exceed the metadata-bound raw budget).
++Per-query hit counts are also written. This branch does not add conservation-based
++filtering/reranking or silently change checkpoint-selection rules.
++
++For a completely missing inference run, supply an empty prediction JSONL and
++`--missing-inference-reason "all inputs unencodable"` instead of `--prediction-meta`.
++The scorer retains every gold query at zero hits, records the reason, and rejects
++this option if the prediction file is nonempty. No completed-job metadata is forged.
++
++## Validation
++
++```bash
++python -m unittest discover -s tests -v
++python tests/chemistry_runtime_check.py /data/frozen_split /work/chemistry_check.json
++# GPU-only through qzcli, never on the login node:
++python tests/gpu_pipeline.py /work/fresh_gpu_fixture
++```
++
++These are synthetic and small train-only checks. Full-data representation/OOV/
++length/resource audits and formal long training remain separate work. No test
++labels were used to tune the fixes.
+diff --git a/benchmark_binarize.py b/benchmark_binarize.py
+new file mode 100644
+index 0000000..c8a724c
+--- /dev/null
++++ b/benchmark_binarize.py
+@@ -0,0 +1,74 @@
++"""Checked binary encoding, with R-only dummy targets and explicit query mapping."""
++import argparse
++import json
++from pathlib import Path
++import numpy as np
++import preprocess
++from benchmark_io import jsonl, sha256, tokens, write_json
++from utils.data_utils import load_vocab, get_graph_features_from_smi, collate_graph_features
++
++
++class SourceUnknownVocab(dict):
++    def __missing__(self, key):
++        return self['_UNK']
++
++
++def encode(export, split, output, queries=False, allow_source_unk=False, workers=1):
++    export, out = Path(export), Path(output)
++    if not (export/'READY').is_file(): raise ValueError('Incomplete export')
++    manifest=json.loads((export/'manifest.json').read_text())
++    for name,h in manifest['files'].items():
++        if sha256(export/name)!=h: raise ValueError('Export hash mismatch: '+name)
++    out.mkdir(parents=True,exist_ok=False)
++    vocab_file=export/'vocab_smiles.txt'; vocab=load_vocab(str(vocab_file))
++    max_src, max_tgt = manifest['max_src_len'], manifest['max_tgt_len']
++    preprocess.G_vocab=vocab
++    if not queries:
++        if allow_source_unk: raise ValueError('UNK override only allowed for R-only queries')
++        preprocess.binarize_g2s(str(export/f'src-{split}.txt'),str(export/f'tgt-{split}.txt'),split,str(out),max_src,max_tgt,workers)
++        write_json(out/'manifest.json',{'role':'supervised','export_manifest_sha256':sha256(export/'manifest.json'),'vocab_sha256':sha256(vocab_file),'npz_sha256':sha256(out/f'{split}.npz')})
++        return
++    # Full queries/gold stay in export. Only this explicit mapped subset enters the NPZ.
++    accepted=[]; seen=set()
++    with (out/'src.txt').open('w') as fs, (out/'dummy.txt').open('w') as ft, \
++         (out/'query_status.jsonl').open('w') as status:
++        for row in jsonl(export/f'{split}-queries.jsonl'):
++            qid=row['query_id']
++            if qid in seen: raise ValueError('Duplicate query ID')
++            seen.add(qid); info={'query_id':qid}
++            try:
++                seq=tokens(row['R']); oov=sorted(set(seq)-set(vocab))
++                if len(seq)+1>max_src: raise ValueError('source_overlength')
++                if oov and not allow_source_unk: raise ValueError('source_oov: '+repr(oov))
++                features=get_graph_features_from_smi((0,row['R'],False))
++                collate_graph_features([(features[0],features[2],features[4],features[6],features[8],features[9])])
++            except Exception as exc:
++                info.update(status='unencodable',error=str(exc))
++            else:
++                info.update(status='encoded',encoded_index=len(accepted),source_oov=oov)
++                accepted.append(row); fs.write(' '.join(seq)+'\n'); ft.write('\n')
++            status.write(json.dumps(info)+'\n')
++    query_manifest=out/'encoded_queries.jsonl'
++    with query_manifest.open('w') as f:
++        for row in accepted: f.write(json.dumps(row)+'\n')
++    meta={'role':'R_only_queries','rows':len(accepted),'total_queries':len(seen),
++          'vocab_sha256':sha256(vocab_file),'query_manifest_sha256':sha256(query_manifest),
++          'export_manifest_sha256':sha256(export/'manifest.json'),'source_unk_enabled':allow_source_unk}
++    if accepted:
++        preprocess.G_vocab=SourceUnknownVocab(vocab) if allow_source_unk else vocab
++        preprocess.binarize_g2s(str(out/'src.txt'),str(out/'dummy.txt'),'queries',str(out),max_src,1,workers,allow_dummy_target=True)
++        with np.load(out/'queries.npz') as data:
++            if data['tgt_token_ids'].shape!=(len(accepted),1) or not np.all(data['tgt_token_ids']==vocab['_EOS']) or not np.all(data['tgt_lens']==1):
++                raise ValueError('Dummy target contract violated')
++        meta['npz_sha256']=sha256(out/'queries.npz')
++        write_json(out/'queries.npz.manifest.json',meta)
++    write_json(out/'encoding_summary.json',meta)
++    (out/'READY').write_text('Encoding complete; missing queries must remain in evaluation denominator.\n')
++
++
++if __name__=='__main__':
++    p=argparse.ArgumentParser(__doc__)
++    p.add_argument('--export',required=True);p.add_argument('--split',required=True,choices=['train','val','test'])
++    p.add_argument('--output',required=True);p.add_argument('--queries',action='store_true')
++    p.add_argument('--allow-source-unk',action='store_true');p.add_argument('--workers',type=int,default=1)
++    a=p.parse_args();encode(a.export,a.split,a.output,a.queries,a.allow_source_unk,a.workers)
+diff --git a/benchmark_io.py b/benchmark_io.py
+new file mode 100644
+index 0000000..d560046
+--- /dev/null
++++ b/benchmark_io.py
+@@ -0,0 +1,71 @@
++"""Pure-Python benchmark contracts; chemistry uses the frozen QMER adapter."""
++import hashlib
++import json
++import math
++import re
++from pathlib import Path
++
++SPECIALS = ['_PAD', '_UNK', '_SOS', '_EOS']
++IDENTITY_POLICY = 'qmer_explicitH_graph_with_H_expansion_v1'
++# Identical SMILES pattern to upstream utils.data_utils.tokenize_smiles.
++TOKEN_RE = re.compile(r'(\[[^\]]+]|Br?|Cl?|N|O|S|P|F|I|b|c|n|o|s|p|\(|\)|\.|=|#|-|\+|\\|\/|:|~|@|\?|>|\*|\$|\%[0-9]{2}|[0-9])')
++
++
++def tokens(s):
++    result = TOKEN_RE.findall(s)
++    if not s or ''.join(result) != s:
++        raise ValueError('Empty SMILES or tokenization mismatch: ' + repr(s))
++    return result
++
++
++def sha256(path):
++    h = hashlib.sha256()
++    with open(path, 'rb') as f:
++        for block in iter(lambda: f.read(1024 * 1024), b''):
++            h.update(block)
++    return h.hexdigest()
++
++
++def jsonl(path):
++    with open(path) as f:
++        for i, line in enumerate(f, 1):
++            if not line.strip():
++                raise ValueError(f'Empty JSONL record: {path}:{i}')
++            yield json.loads(line)
++
++
++def write_json(path, value):
++    Path(path).write_text(json.dumps(value, indent=2, allow_nan=False) + '\n')
++
++
++def chemistry(expected_version):
++    from rdkit import rdBase
++    import qmer_adapter
++    if rdBase.rdkitVersion != expected_version:
++        raise ValueError(f'RDKit {rdBase.rdkitVersion} != requested identity runtime {expected_version}')
++    return qmer_adapter
++
++
++def endpoint(adapter, s):
++    if not isinstance(s, str) or not s.strip():
++        raise ValueError('Empty chemical endpoint')
++    from rdkit import Chem
++    # Unify bracket/implicit H with the benchmark's explicit-H atom graph.
++    # Existing fully explicit QMER inputs are unchanged; isotope H stays explicit.
++    public = adapter.canonical_graph(Chem.AddHs(adapter.parse(s)))
++    if not public['atoms']:
++        raise ValueError('Zero-atom chemical endpoint')
++    return public['smiles'], adapter.input_hash(public)
++
++
++def prediction_record(ids, score, vocab_tokens, eos_id, max_length):
++    ids = [int(i) for i in ids]
++    ended = bool(ids) and ids[-1] == eos_id
++    content = ids[:-1] if ended else ids
++    valid_ids = all(0 <= i < len(vocab_tokens) for i in content)
++    text = ' '.join(vocab_tokens[i] for i in content) if valid_ids else ''
++    score = float(score)
++    return {'token_ids': ids, 'tokenized_smiles': text, 'raw_smiles': ''.join(text.split()),
++            'score': score if math.isfinite(score) else None, 'ended_with_eos': ended,
++            'valid_token_ids': valid_ids,
++            'termination_reason': 'eos' if ended else ('max_length' if len(ids) >= max_length else 'unfinished')}
+diff --git a/benchmark_prepare.py b/benchmark_prepare.py
+new file mode 100644
+index 0000000..0bb7501
+--- /dev/null
++++ b/benchmark_prepare.py
+@@ -0,0 +1,99 @@
++"""Export supervised CSVs and unique-R queries, without reading held-out into vocab.
++
++This module intentionally does not import Torch: official chemistry preprocessing
++can use the benchmark RDKit runtime separately from the model runtime.
++"""
++import argparse
++import collections
++import csv
++import gzip
++import json
++import sqlite3
++from pathlib import Path
++from benchmark_io import SPECIALS, IDENTITY_POLICY, chemistry, endpoint, tokens, sha256, write_json
++import qmer_adapter
++
++
++def prepare(files, output, rdkit_version='2026.03.1', max_src_len=1024, max_tgt_len=1024):
++    adapter = chemistry(rdkit_version)
++    out = Path(output); out.mkdir(parents=True, exist_ok=False)
++    db = sqlite3.connect(str(out / 'queries.sqlite'))
++    db.execute('CREATE TABLE queries (qid TEXT PRIMARY KEY, split TEXT, r TEXT)')
++    db.execute('CREATE TABLE labels (qid TEXT, pkey TEXT, p TEXT, PRIMARY KEY(qid,pkey))')
++    db.execute('CREATE TABLE fit_endpoints (key TEXT PRIMARY KEY)')
++    vocab = collections.Counter(); report = {'splits': {}, 'rdkit': rdkit_version, 'identity_policy':IDENTITY_POLICY,
++        'adapter_sha256': sha256(qmer_adapter.__file__), 'source_files': {}}
++    try:
++        for split in ['train', 'val', 'test']:
++            if split not in files: continue
++            source = files[split]; report['source_files'][split] = {'path':str(source),'sha256':sha256(source)}
++            counts = collections.Counter()
++            with (out / f'src-{split}.txt').open('w') as fs, (out / f'tgt-{split}.txt').open('w') as ft, \
++                 (out / f'{split}-sequence-audit.jsonl').open('w') as audit, \
++                 (gzip.open(source, 'rt') if str(source).endswith('.gz') else open(source)) as f:
++                reader = csv.DictReader(f)
++                for rowno, row in enumerate(reader, 1):
++                    rowid = row.get('sample_id') or row.get('record_id') or str(rowno)
++                    try:
++                        # Explicit fields only: never use archived pre-spectator source_reaction_smiles.
++                        r, rkey = endpoint(adapter, row['R_unmapped_smiles'])
++                        p, pkey = endpoint(adapter, row['P_unmapped_smiles'])
++                        rt, pt = tokens(r), tokens(p)
++                    except Exception as exc:
++                        write_json(out/'failure.json', {'split':split,'row':rowno,'row_id':rowid,'error':str(exc)})
++                        raise ValueError(f'{split}:{rowid}: invalid endpoint') from exc
++                    old = db.execute('SELECT split,r FROM queries WHERE qid=?',(rkey,)).fetchone()
++                    if old and old[0] != split:
++                        raise ValueError(f'R query leaks across splits: {rkey}: {old[0]} / {split}')
++                    if old and old[1] != r: raise ValueError('Endpoint hash collision')
++                    if split == 'train':
++                        db.executemany('INSERT OR IGNORE INTO fit_endpoints VALUES (?)',[(rkey,),(pkey,)])
++                    elif db.execute('SELECT 1 FROM fit_endpoints WHERE key=?',(rkey,)).fetchone():
++                        raise ValueError('Held-out R was visible in training R/P: '+rkey)
++                    db.execute('INSERT OR IGNORE INTO queries VALUES (?,?,?)',(rkey,split,r))
++                    db.execute('INSERT OR IGNORE INTO labels VALUES (?,?,?)',(rkey,pkey,p))
++                    problems = {}
++                    for side, seq, limit in [('R',rt,max_src_len),('P',pt,max_tgt_len)]:
++                        if len(seq)+1 > limit: problems[side+'_overlength'] = len(seq)+1
++                        if split != 'train':
++                            oov = sorted(set(seq)-set(vocab))
++                            if oov: problems[side+'_oov'] = oov
++                    if problems:
++                        audit.write(json.dumps({'row_id':rowid,'row':rowno,**problems})+'\n')
++                        counts.update(problems.keys())
++                        if split == 'train':
++                            raise ValueError(f'Train target/source exceeds configured limit: {rowid}: {problems}')
++                    if split == 'train': vocab.update(rt); vocab.update(pt)
++                    fs.write(' '.join(rt)+'\n'); ft.write(' '.join(pt)+'\n')
++                    counts['rows'] += 1
++                    if rowno % 10000 == 0: db.commit()
++            if not counts['rows']: raise ValueError('Empty split: '+split)
++            db.commit()
++            with (out/f'{split}-queries.jsonl').open('w') as fq, (out/f'{split}-gold.jsonl').open('w') as fg:
++                for qid,r in db.execute('SELECT qid,r FROM queries WHERE split=? ORDER BY rowid',(split,)):
++                    ps = [x[0] for x in db.execute('SELECT p FROM labels WHERE qid=? ORDER BY pkey',(qid,))]
++                    fq.write(json.dumps({'query_id':qid,'R':r})+'\n')
++                    fg.write(json.dumps({'query_id':qid,'P':ps})+'\n')
++                    counts['queries'] += 1
++            report['splits'][split] = dict(counts)
++        if not vocab: raise ValueError('A nonempty train split is required')
++        with (out/'vocab_smiles.txt').open('w') as f:
++            f.write('\n'.join(SPECIALS)+'\n')
++            for token,count in vocab.items(): f.write(f'{token}\t{count}\n')
++        report['vocab_source'] = 'train R/P only'
++        report['max_src_len'] = max_src_len; report['max_tgt_len'] = max_tgt_len
++        report['files'] = {p.name:sha256(p) for p in out.iterdir() if p.suffix in ['.txt','.jsonl']}
++        write_json(out/'manifest.json',report)
++        (out/'READY').write_text('Export complete; see sequence audits before binary encoding.\n')
++        return report
++    finally:
++        db.close()
++
++
++if __name__ == '__main__':
++    a=argparse.ArgumentParser(__doc__)
++    a.add_argument('--train',required=True); a.add_argument('--val'); a.add_argument('--test')
++    a.add_argument('--output',required=True); a.add_argument('--rdkit-version',default='2026.03.1')
++    a.add_argument('--max-src-len',type=int,default=1024); a.add_argument('--max-tgt-len',type=int,default=1024)
++    args=a.parse_args()
++    prepare({s:getattr(args,s) for s in ['train','val','test'] if getattr(args,s)},args.output,args.rdkit_version,args.max_src_len,args.max_tgt_len)
+diff --git a/benchmark_score.py b/benchmark_score.py
+new file mode 100644
+index 0000000..bb246fb
+--- /dev/null
++++ b/benchmark_score.py
+@@ -0,0 +1,95 @@
++"""Full-manifest unique-query multilabel scoring; never use upstream --do_score."""
++import argparse
++import collections
++import json
++import math
++from pathlib import Path
++from benchmark_io import IDENTITY_POLICY, chemistry, endpoint, jsonl, sha256, write_json
++import qmer_adapter
++
++
++def score(gold_file, predictions_file, output, rdkit_version='2026.03.1', ks=(1,3,5,10,20,30), budget=30, require_eos=True, export_manifest=None, prediction_meta=None, missing_inference_reason=None):
++    if not ks or min(ks)<1 or max(ks)>budget: raise ValueError('K must lie within the raw candidate budget')
++    adapter=chemistry(rdkit_version)
++    if Path(output).exists() or Path(str(output)+'.queries.jsonl').exists(): raise FileExistsError(output)
++    if prediction_meta:
++        pm=json.loads(Path(prediction_meta).read_text())
++        if pm['raw_output_sha256']!=sha256(predictions_file) or pm['n_best']!=budget:
++            raise ValueError('Prediction file or raw candidate budget differs from inference metadata')
++        if not export_manifest or pm['export_manifest_sha256']!=sha256(export_manifest):
++            raise ValueError('Prediction/gold export manifest mismatch')
++    if export_manifest:
++        m=json.loads(Path(export_manifest).read_text())
++        if m['rdkit']!=rdkit_version or m['adapter_sha256']!=sha256(qmer_adapter.__file__) or m['identity_policy']!=IDENTITY_POLICY:
++            raise ValueError('Chemistry identity differs from export')
++        if m['files'].get(Path(gold_file).name)!=sha256(gold_file): raise ValueError('Gold hash mismatch')
++    preds={}
++    for row in jsonl(predictions_file):
++        q=row['query_id']
++        if q in preds: raise ValueError('Duplicate predicted query: '+q)
++        preds[q]=row
++    if missing_inference_reason and (preds or prediction_meta):
++        raise ValueError('Absent inference requires empty predictions and no completed-job metadata')
++    counts=collections.Counter(); sums={k:collections.Counter() for k in ks}; seen=set()
++    with open(str(output)+'.queries.jsonl','x') as fq:
++        for gold in jsonl(gold_file):
++            q=gold['query_id']
++            if q in seen: raise ValueError('Duplicate gold query')
++            seen.add(q)
++            truth={endpoint(adapter,p)[1] for p in gold['P']}
++            if not truth: raise ValueError('Query has no gold labels')
++            row=preds.pop(q,None); accepted=[]; unique=set()
++            if row is None: counts['missing_queries']+=1
++            else:
++                cs=row.get('candidates',[])
++                if len(cs)>budget: raise ValueError('Prediction exceeds declared raw budget')
++                if [c['raw_rank'] for c in cs]!=list(range(1,len(cs)+1)):
++                    raise ValueError('Noncontiguous/duplicate candidate rank')
++                if row.get('status','ok')!='ok' and cs: raise ValueError('Failed query contains candidates')
++                if row.get('status','ok')!='ok': counts['failed_queries']+=1
++                for c in cs:
++                    counts['raw_candidates']+=1
++                    value=c.get('score')
++                    if not isinstance(value,(int,float)) or not math.isfinite(value):
++                        counts['nonfinite']+=1;continue
++                    if require_eos and not c.get('ended_with_eos',False):
++                        counts['unfinished']+=1;continue
++                    if not c.get('valid_token_ids',True): counts['invalid']+=1;continue
++                    try: key=endpoint(adapter,c['raw_smiles'])[1]
++                    except (ValueError,AssertionError,RuntimeError): counts['invalid']+=1;continue
++                    if key in unique: counts['duplicate_candidates']+=1;continue
++                    unique.add(key);accepted.append(key);counts['accepted_candidates']+=1
++            counts['queries']+=1;counts['gold_labels']+=len(truth)
++            per={'query_id':q,'gold_count':len(truth),'accepted_count':len(accepted),'hits':{}}
++            for k in ks:
++                h=len(truth.intersection(accepted[:k]));s=sums[k]
++                s['hits']+=h;s['macro']+=h/len(truth);s['hit_queries']+=int(h>0)
++                s['fill']+=min(len(accepted),k)/k
++                per['hits'][str(k)]=h
++            fq.write(json.dumps(per)+'\n')
++    if preds: raise ValueError('Predictions contain query IDs outside the gold manifest')
++    if not counts['queries']: raise ValueError('Empty gold manifest')
++    result={'counts':dict(counts),'metrics':{str(k):{
++        'MacroRecall':s['macro']/counts['queries'],'MicroRecall':s['hits']/counts['gold_labels'],
++        'Hit':s['hit_queries']/counts['queries'],'Fill':s['fill']/counts['queries']} for k,s in sums.items()},
++        'protocol':{'raw_budget':budget,'ks':list(ks),'require_eos':require_eos,
++                    'ordering':'raw model rank; filter then graph-deduplicate then take K; no replenishment',
++                    'missing_query_policy':'zero hits, retained in denominator'},
++        'inference_status':'completed' if prediction_meta else ('absent' if missing_inference_reason else 'unbound_python_api'),
++        'missing_inference_reason':missing_inference_reason,
++        'rdkit':rdkit_version,'identity_policy':IDENTITY_POLICY,'adapter_sha256':sha256(qmer_adapter.__file__),
++        'gold_sha256':sha256(gold_file),'predictions_sha256':sha256(predictions_file)}
++    if Path(output).exists(): raise FileExistsError(output)
++    write_json(output,result);return result
++
++
++if __name__=='__main__':
++    p=argparse.ArgumentParser(__doc__);p.add_argument('--gold',required=True);p.add_argument('--predictions',required=True)
++    p.add_argument('--output',required=True);p.add_argument('--rdkit-version',default='2026.03.1')
++    p.add_argument('--export-manifest',required=True)
++    binding=p.add_mutually_exclusive_group(required=True)
++    binding.add_argument('--prediction-meta')
++    binding.add_argument('--missing-inference-reason',help='Explicit failure record; requires an empty predictions JSONL')
++    p.add_argument('--ks',type=int,nargs='+',default=[1,3,5,10,20,30]);p.add_argument('--budget',type=int,default=30)
++    p.add_argument('--allow-unfinished',action='store_true',help='Explicit protocol override; recorded in output')
++    a=p.parse_args();score(a.gold,a.predictions,a.output,a.rdkit_version,a.ks,a.budget,not a.allow_unfinished,a.export_manifest,a.prediction_meta,a.missing_inference_reason)
+diff --git a/models/graph2seq_series_rel.py b/models/graph2seq_series_rel.py
+index 3f3b8b7..9e6e6c4 100644
+--- a/models/graph2seq_series_rel.py
++++ b/models/graph2seq_series_rel.py
+@@ -241,7 +241,7 @@ class Graph2SeqSeriesRel(nn.Module):
+                 if src_map is not None:
+                     src_map = src_map.index_select(1, select_indices)
+ 
+-            if any_finished:
++            if beam_size > 1 or any_finished:
+                 self.map_state(
+                     lambda state, dim: state.index_select(dim, select_indices))
+ 
+diff --git a/predict.py b/predict.py
+index 1c2972e..c403bc5 100644
+--- a/predict.py
++++ b/predict.py
+@@ -1,4 +1,7 @@
+ import argparse
++import json
++from pathlib import Path
++from benchmark_io import prediction_record, jsonl, sha256, write_json
+ import logging
+ import numpy as np
+ import os
+@@ -19,14 +22,17 @@ def get_predict_parser():
+     parsing.add_train_args(parser)
+     parsing.add_predict_args(parser)
+ 
++    parser.add_argument("--query_manifest", help="Encoded R-only query JSONL bound to the NPZ")
+     return parser
+ 
+ 
+ def main(args):
+     parsing.log_args(args)
+ 
++    if args.do_score:
++        raise ValueError("Use benchmark_score.py with the complete gold manifest; legacy scorer is disabled")
+     if args.do_predict and os.path.exists(args.result_file):
+-        logging.info(f"Result file found at {args.result_file}, skipping prediction")
++        raise FileExistsError(f"Refusing to reuse existing prediction output: {args.result_file}")
+ 
+     elif args.do_predict and not os.path.exists(args.result_file):
+         # os.makedirs(os.path.join("./results", args.data_name), exist_ok=True)
+@@ -35,7 +41,7 @@ def main(args):
+         assert os.path.exists(args.load_from), f"{args.load_from} does not exist!"
+         device = torch.device("cuda") if torch.cuda.is_available() else torch.device("cpu")
+ 
+-        state = torch.load(args.load_from)
++        state = torch.load(args.load_from, map_location="cpu")
+         pretrain_args = state["args"]
+         pretrain_state_dict = state["state_dict"]
+ 
+@@ -60,6 +66,12 @@ def main(args):
+         # initialization ----------------- vocab
+         vocab = load_vocab(pretrain_args.vocab_file)
+         vocab_tokens = [k for k, v in sorted(vocab.items(), key=lambda tup: tup[1])]
++        if state.get('vocab_sha256') and state['vocab_sha256'] != sha256(pretrain_args.vocab_file):
++            raise ValueError('Checkpoint vocabulary hash mismatch')
++        if args.query_manifest and not state.get('vocab_sha256'):
++            raise ValueError('Benchmark checkpoint must record vocab_sha256')
++        if args.task and args.task != pretrain_args.task:
++            raise ValueError('Prediction task differs from checkpoint task')
+ 
+         model = model_class(pretrain_args, vocab)
+         model.load_state_dict(pretrain_state_dict)
+@@ -85,74 +97,55 @@ def main(args):
+             pin_memory=True
+         )
+ 
+-        all_predictions = []
+-
+-        with torch.no_grad():
++        queries = list(jsonl(args.query_manifest)) if args.query_manifest else None
++        export_digest = None
++        if queries is not None:
++            meta = json.loads(Path(args.test_bin + '.manifest.json').read_text())
++            expected = {'role':'R_only_queries', 'npz_sha256':sha256(args.test_bin),
++                        'vocab_sha256':sha256(pretrain_args.vocab_file),
++                        'query_manifest_sha256':sha256(args.query_manifest)}
++            if any(meta.get(k) != v for k,v in expected.items()):
++                raise ValueError('Query/NPZ/vocabulary binding mismatch')
++            export_digest = meta['export_manifest_sha256']
++            if len(queries) != test_dataset.data_size or len({q['query_id'] for q in queries}) != len(queries):
++                raise ValueError('Query mapping length/uniqueness mismatch')
++            if test_dataset.tgt_token_ids.shape != (len(queries),1) or not np.all(test_dataset.tgt_token_ids == vocab['_EOS']):
++                raise ValueError('Benchmark prediction requires EOS-only dummy targets')
++        raw_path = args.result_file + '.jsonl'
++        meta_path = args.result_file + '.meta.json'
++        if any(Path(p).exists() for p in [raw_path,meta_path,args.result_file+'.partial',raw_path+'.partial']):
++            raise FileExistsError('Prediction output/partial sidecar already exists')
++        Path(args.result_file).parent.mkdir(parents=True, exist_ok=True)
++        offset = 0
++        with open(args.result_file+'.partial','x') as text_out, open(raw_path+'.partial','x') as raw_out, torch.no_grad():
+             for test_idx, test_batch in enumerate(test_loader):
+-                if test_idx % args.log_iter == 0:
+-                    logging.info(f"Doing inference on test step {test_idx}")
+-                    sys.stdout.flush()
+-
+                 test_batch.to(device)
+-                results = model.predict_step(
+-                    reaction_batch=test_batch,
+-                    batch_size=test_batch.size,
+-                    beam_size=args.beam_size,
+-                    n_best=args.n_best,
+-                    temperature=args.temperature,
+-                    min_length=args.predict_min_len,
+-                    max_length=args.predict_max_len
+-                )
+-
+-                for predictions in results["predictions"]:
+-                    smis = []
+-                    for prediction in predictions:
+-                        predicted_idx = prediction.detach().cpu().numpy()
+-                        predicted_tokens = [vocab_tokens[idx] for idx in predicted_idx[:-1]]
+-                        smi = " ".join(predicted_tokens)
+-                        smis.append(smi)
+-                    smis = ",".join(smis)
+-                    all_predictions.append(f"{smis}\n")
+-
+-        with open(args.result_file, "w") as of:
+-            of.writelines(all_predictions)
+-
+-    if args.do_score:
+-        correct = 0
+-        invalid = 0
+-
+-        with open(args.test_tgt, "r") as f:
+-            total = sum(1 for _ in f)
+-
+-        accuracies = np.zeros([total, args.n_best], dtype=np.float32)
+-
+-        with open(args.test_tgt, "r") as f_tgt, open(args.result_file, "r") as f_predict:
+-            for i, (line_tgt, line_predict) in enumerate(zip(f_tgt, f_predict)):
+-                smi_tgt = "".join(line_tgt.split())
+-                smi_tgt = canonicalize_smiles(smi_tgt, trim=False)
+-                if not smi_tgt or smi_tgt == "CC":
+-                    continue
+-
+-                # smi_predict = "".join(line_predict.split())
+-                line_predict = "".join(line_predict.split())
+-                smis_predict = line_predict.split(",")
+-                smis_predict = [canonicalize_smiles(smi, trim=False) for smi in smis_predict]
+-                if not smis_predict[0]:
+-                    invalid += 1
+-                smis_predict = [smi for smi in smis_predict if smi and not smi == "CC"]
+-                smis_predict = list(dict.fromkeys(smis_predict))
+-
+-                for j, smi in enumerate(smis_predict):
+-                    if smi == smi_tgt:
+-                        accuracies[i, j:] = 1.0
+-                        break
+-
+-        logging.info(f"Total: {total}, "
+-                     f"top 1 invalid: {invalid / total * 100: .2f} %")
+-
+-        mean_accuracies = np.mean(accuracies, axis=0)
+-        for n in range(args.n_best):
+-            logging.info(f"Top {n+1} accuracy: {mean_accuracies[n] * 100: .2f} %")
++                results = model.predict_step(reaction_batch=test_batch, batch_size=test_batch.size,
++                    beam_size=args.beam_size, n_best=args.n_best, temperature=args.temperature,
++                    min_length=args.predict_min_len, max_length=args.predict_max_len)
++                if len(results['predictions']) != test_batch.size:
++                    raise ValueError('Decoder returned wrong batch size')
++                if len(results['scores']) != test_batch.size:
++                    raise ValueError('Decoder returned wrong score batch size')
++                for predictions,scores in zip(results['predictions'],results['scores']):
++                    if len(predictions)!=len(scores): raise ValueError('Candidate/score mismatch')
++                    qid=queries[offset]['query_id'] if queries is not None else f'row-{offset:08d}'
++                    candidates=[]
++                    for rank,(prediction,score) in enumerate(zip(predictions,scores),1):
++                        c=prediction_record(prediction.detach().cpu().tolist(),score.item(),vocab_tokens,vocab['_EOS'],args.predict_max_len)
++                        c['raw_rank']=rank;candidates.append(c)
++                    raw_out.write(json.dumps({'query_id':qid,'status':'ok','candidates':candidates},allow_nan=False)+'\n')
++                    text_out.write(','.join(c['tokenized_smiles'] for c in candidates)+'\n')
++                    offset+=1
++        if offset != test_dataset.data_size: raise ValueError('Prediction row count mismatch')
++        os.replace(args.result_file+'.partial',args.result_file)
++        os.replace(raw_path+'.partial',raw_path)
++        write_json(meta_path, {'checkpoint_sha256':sha256(args.load_from),
++            'vocab_sha256':sha256(pretrain_args.vocab_file), 'npz_sha256':sha256(args.test_bin),
++            'query_manifest_sha256':sha256(args.query_manifest) if queries is not None else None,
++            'export_manifest_sha256':export_digest,
++            'beam_size':args.beam_size,'n_best':args.n_best,'max_length':args.predict_max_len,
++            'temperature':args.temperature,'rows':offset,'raw_output_sha256':sha256(raw_path)})
+ 
+ 
+ if __name__ == "__main__":
+diff --git a/preprocess.py b/preprocess.py
+index 2ebbe0b..53bbc91 100644
+--- a/preprocess.py
++++ b/preprocess.py
+@@ -43,8 +43,7 @@ def tokenize(fns: Dict[str, List[Tuple[str, str]]], output_path: str, repr_start
+             for fn, ofn in [(src_file, src_output),
+                             (tgt_file, tgt_output)]:
+                 if os.path.exists(ofn):
+-                    logging.info(f"Found {ofn}, skipping tokenization.")
+-                    continue
++                    raise FileExistsError(f"Refusing stale tokenization cache: {ofn}")
+ 
+                 with open(fn, "r") as f, open(ofn, "w") as of:
+                     logging.info(f"Tokenizing input {fn} into {ofn}")
+@@ -61,9 +60,10 @@ def tokenize(fns: Dict[str, List[Tuple[str, str]]], output_path: str, repr_start
+ 
+ def get_token_ids(tokens: list, vocab: Dict[str, int], max_len: int) -> Tuple[List, int]:
+     # token_ids = [vocab["_SOS"]]               # shouldn't really need this
++    if max_len < 1 or len(tokens) + 1 > max_len:
++        raise ValueError(f"Token sequence plus EOS exceeds max_len={max_len}: {len(tokens)+1}")
+     token_ids = []
+     token_ids.extend([vocab[token] for token in tokens])
+-    token_ids = token_ids[:max_len-1]
+     token_ids.append(vocab["_EOS"])
+ 
+     lens = len(token_ids)
+@@ -83,7 +83,7 @@ def get_seq_features_from_line(_args) -> Tuple[np.ndarray, int, np.ndarray, int]
+ 
+     src_tokens = src_line.strip().split()
+     if not src_tokens:
+-        src_tokens = ["C", "C"]             # hardcode to ignore
++        raise ValueError(f"Empty source at row {i+1}")
+     tgt_tokens = tgt_line.strip().split()
+     src_token_ids, src_lens = get_token_ids(src_tokens, G_vocab, max_len=max_src_len)
+     tgt_token_ids, tgt_lens = get_token_ids(tgt_tokens, G_vocab, max_len=max_tgt_len)
+@@ -95,7 +95,7 @@ def get_seq_features_from_line(_args) -> Tuple[np.ndarray, int, np.ndarray, int]
+ 
+ 
+ def binarize_s2s(src_file: str, tgt_file: str, prefix: str, output_path: str,
+-                 max_src_len: int, max_tgt_len: int, num_workers: int = 1):
++                 max_src_len: int, max_tgt_len: int, num_workers: int = 1, allow_dummy_target: bool = False):
+     output_file = os.path.join(output_path, f"{prefix}.npz")
+     logging.info(f"Binarizing (s2s) src {src_file} and tgt {tgt_file}, saving to {output_file}")
+ 
+@@ -105,6 +105,14 @@ def binarize_s2s(src_file: str, tgt_file: str, prefix: str, output_path: str,
+     with open(tgt_file, "r") as f:
+         tgt_lines = f.readlines()
+ 
++    if len(src_lines) != len(tgt_lines) or not src_lines:
++        raise ValueError("Empty input or source/target row count mismatch")
++    for row, (src, tgt) in enumerate(zip(src_lines, tgt_lines), 1):
++        if not src.strip() or (not tgt.strip() and not allow_dummy_target):
++            raise ValueError(f"Empty source/true target at row {row}")
++        get_token_ids(src.split(), G_vocab, max_src_len)
++        get_token_ids(tgt.split(), G_vocab, max_tgt_len)
++
+     logging.info("Getting seq features")
+     start = time.time()
+ 
+@@ -115,10 +123,15 @@ def binarize_s2s(src_file: str, tgt_file: str, prefix: str, output_path: str,
+          for i, (src_line, tgt_line) in enumerate(zip(src_lines, tgt_lines)))
+     )
+ 
+-    p.close()
+-    p.join()
+-
+-    seq_features_and_lengths = list(seq_features_and_lengths)
++    try:
++        seq_features_and_lengths = list(seq_features_and_lengths)
++    except BaseException:
++        p.terminate()
++        p.join()
++        raise
++    else:
++        p.close()
++        p.join()
+ 
+     logging.info(f"Done seq featurization, time: {time.time() - start}. Collating")
+     src_token_ids, src_lens, tgt_token_ids, tgt_lens = zip(*seq_features_and_lengths)
+@@ -138,7 +151,7 @@ def binarize_s2s(src_file: str, tgt_file: str, prefix: str, output_path: str,
+ 
+ 
+ def binarize_g2s(src_file: str, tgt_file: str, prefix: str, output_path: str,
+-                 max_src_len: int, max_tgt_len: int, num_workers: int = 1):
++                 max_src_len: int, max_tgt_len: int, num_workers: int = 1, allow_dummy_target: bool = False):
+     output_file = os.path.join(output_path, f"{prefix}.npz")
+     logging.info(f"Binarizing (g2s) src {src_file} and tgt {tgt_file}, saving to {output_file}")
+ 
+@@ -149,6 +162,14 @@ def binarize_g2s(src_file: str, tgt_file: str, prefix: str, output_path: str,
+     with open(tgt_file, "r") as f:
+         tgt_lines = f.readlines()
+ 
++    if len(src_lines) != len(tgt_lines) or not src_lines:
++        raise ValueError("Empty input or source/target row count mismatch")
++    for row, (src, tgt) in enumerate(zip(src_lines, tgt_lines), 1):
++        if not src.strip() or (not tgt.strip() and not allow_dummy_target):
++            raise ValueError(f"Empty source/true target at row {row}")
++        get_token_ids(src.split(), G_vocab, max_src_len)
++        get_token_ids(tgt.split(), G_vocab, max_tgt_len)
++
+     logging.info("Getting seq features")
+     start = time.time()
+ 
+@@ -159,10 +180,15 @@ def binarize_g2s(src_file: str, tgt_file: str, prefix: str, output_path: str,
+          for i, (src_line, tgt_line) in enumerate(zip(src_lines, tgt_lines)))
+     )
+ 
+-    p.close()
+-    p.join()
+-
+-    seq_features_and_lengths = list(seq_features_and_lengths)
++    try:
++        seq_features_and_lengths = list(seq_features_and_lengths)
++    except BaseException:
++        p.terminate()
++        p.join()
++        raise
++    else:
++        p.close()
++        p.join()
+ 
+     logging.info(f"Done seq featurization, time: {time.time() - start}. Collating")
+     src_token_ids, src_lens, tgt_token_ids, tgt_lens = zip(*seq_features_and_lengths)
+@@ -181,10 +207,15 @@ def binarize_g2s(src_file: str, tgt_file: str, prefix: str, output_path: str,
+         ((i, "".join(line.split()), False) for i, line in enumerate(src_lines))
+     )
+ 
+-    p.close()
+-    p.join()
+-
+-    graph_features_and_lengths = list(graph_features_and_lengths)
++    try:
++        graph_features_and_lengths = list(graph_features_and_lengths)
++    except BaseException:
++        p.terminate()
++        p.join()
++        raise
++    else:
++        p.close()
++        p.join()
+     logging.info(f"Done graph featurization, time: {time.time() - start}. Collating and saving...")
+     a_scopes, a_scopes_lens, b_scopes, b_scopes_lens, a_features, a_features_lens, \
+         b_features, b_features_lens, a_graphs, b_graphs = zip(*graph_features_and_lengths)
+@@ -244,9 +275,12 @@ def preprocess_main(args):
+ 
+     vocab_file = os.path.join(args.preprocess_output_path,
+                               f"vocab_{args.representation_end}.txt")
+-    if not os.path.exists(vocab_file):
++    if os.path.exists(vocab_file):
++        if not args.vocab_file or os.path.realpath(args.vocab_file) != os.path.realpath(vocab_file):
++            raise ValueError("Existing vocabulary requires explicit --vocab_file; use a fresh output directory")
++    else:
+         make_vocab(
+-            fns=fns,
++            fns={"train": fns["train"]},
+             vocab_file=vocab_file,
+             tokenized=True
+         )
+diff --git a/qmer_adapter.py b/qmer_adapter.py
+new file mode 100644
+index 0000000..2fa7dc9
+--- /dev/null
++++ b/qmer_adapter.py
+@@ -0,0 +1,82 @@
++"""R-only public input, preserving explicit H/isotopes/radicals; maps are metadata.
++
++Requires the pinned RDKit runtime. No public-input function accepts a P label.
++"""
++import hashlib,json,ast
++from rdkit import Chem
++SCHEMA='qmer7-r-only-graph-v1'
++
++def parse(smiles):
++    p=Chem.SmilesParserParams();p.removeHs=False
++    m=Chem.MolFromSmiles(smiles,p)
++    if m is None:raise ValueError('SMILES failed sanitized parsing')
++    return m
++
++def atom_features(a):
++    return [a.GetAtomicNum(),a.GetIsotope(),a.GetFormalCharge(),a.GetNumRadicalElectrons(),
++            a.GetNumExplicitHs(),a.GetNumImplicitHs(),int(a.GetIsAromatic())]
++
++def mapped_signature(m):
++    atoms=sorted((a.GetAtomMapNum(),*atom_features(a)) for a in m.GetAtoms())
++    bonds=sorted((min(b.GetBeginAtom().GetAtomMapNum(),b.GetEndAtom().GetAtomMapNum()),
++                  max(b.GetBeginAtom().GetAtomMapNum(),b.GetEndAtom().GetAtomMapNum()),
++                  b.GetBondTypeAsDouble()) for b in m.GetBonds())
++    return atoms,bonds
++
++def canonical_graph(m):
++    x=Chem.Mol(m);Chem.RemoveStereochemistry(x)
++    for a in x.GetAtoms():a.SetAtomMapNum(0)
++    s=Chem.MolToSmiles(x,canonical=True,isomericSmiles=True,allHsExplicit=True)
++    # RDKit 2024 emits a trailing comma; 2026 emits JSON-compatible arrays.
++    # Parse either literal spelling without changing the atom order or identity.
++    order=ast.literal_eval(x.GetProp('_smilesAtomOutputOrder'))
++    y=parse(s)
++    # Compare every original atom in actual SMILES output order to its readback.
++    # This detects silent loss of a radical or isotope, not just total inventory.
++    assert len(order)==x.GetNumAtoms()==y.GetNumAtoms()
++    atoms=[atom_features(x.GetAtomWithIdx(i)) for i in order]
++    assert atoms==[atom_features(a) for a in y.GetAtoms()], 'per-atom state changed in map-free roundtrip'
++    inverse={old:new for new,old in enumerate(order)}
++    bonds=sorted([min(inverse[b.GetBeginAtomIdx()],inverse[b.GetEndAtomIdx()]),
++                  max(inverse[b.GetBeginAtomIdx()],inverse[b.GetEndAtomIdx()]),b.GetBondTypeAsDouble()]
++                 for b in x.GetBonds())
++    actual=sorted([min(b.GetBeginAtomIdx(),b.GetEndAtomIdx()),max(b.GetBeginAtomIdx(),b.GetEndAtomIdx()),b.GetBondTypeAsDouble()] for b in y.GetBonds())
++    assert bonds==actual,'bond graph changed in map-free roundtrip'
++    return {'schema':SCHEMA,'smiles':s,'atoms':atoms,'bonds':bonds}
++
++def input_hash(public_input):
++    return hashlib.sha256(json.dumps(public_input,sort_keys=True,separators=(',',':')).encode()).hexdigest()
++
++def build_query_input(R_smiles):
++    """Only R enters this function; atom-map labels are never model features."""
++    return canonical_graph(parse(R_smiles))
++
++def align_archived_pair(R_mapped,P_mapped,query_canonical_smiles):
++    """Return fixed R input and P alignment to its atom indices, from R only.
++
++    The public graph must use build_query_input(query_canonical_smiles). The
++    bookkeeping maps on returned SMILES are atom indices+1, not learned features.
++    Symmetry tie-breaking uses the original R traversal only, never the P graph.
++    """
++    r=parse(R_mapped);p=parse(P_mapped);template=parse(query_canonical_smiles)
++    public=canonical_graph(r)
++    assert public['smiles']==query_canonical_smiles
++    assert all(a.GetAtomMapNum()>0 for a in r.GetAtoms())
++    maps=[a.GetAtomMapNum() for a in r.GetAtoms()];assert len(set(maps))==len(maps)
++    assert sorted((a.GetAtomMapNum(),a.GetAtomicNum(),a.GetIsotope()) for a in r.GetAtoms())==sorted((a.GetAtomMapNum(),a.GetAtomicNum(),a.GetIsotope()) for a in p.GetAtoms())
++    x=Chem.Mol(r)
++    for a in x.GetAtoms():a.SetAtomMapNum(0)
++    Chem.RemoveStereochemistry(x)
++    # Match order depends only on template and R; P is consulted after this.
++    match=x.GetSubstructMatch(template,useChirality=False)
++    assert len(match)==template.GetNumAtoms()==x.GetNumAtoms()
++    assert all(atom_features(template.GetAtomWithIdx(i))==atom_features(x.GetAtomWithIdx(j)) for i,j in enumerate(match))
++    old_map_to_input={r.GetAtomWithIdx(old).GetAtomMapNum():i for i,old in enumerate(match)}
++    for a in p.GetAtoms():a.SetAtomMapNum(old_map_to_input[a.GetAtomMapNum()]+1)
++    Chem.RemoveStereochemistry(p)
++    fixed=Chem.Mol(template)
++    for i,a in enumerate(fixed.GetAtoms()):a.SetAtomMapNum(i+1)
++    return {'public_input':public,'input_sha256':input_hash(public),
++            'R_bookkeeping_smiles':Chem.MolToSmiles(fixed,canonical=False,isomericSmiles=True,allHsExplicit=True),
++            'P_aligned_smiles':Chem.MolToSmiles(p,canonical=True,isomericSmiles=True,allHsExplicit=True),
++            'original_R_atom_map_to_input_atom':old_map_to_input}
+diff --git a/tests/chemistry_runtime_check.py b/tests/chemistry_runtime_check.py
+new file mode 100644
+index 0000000..f4844d2
+--- /dev/null
++++ b/tests/chemistry_runtime_check.py
+@@ -0,0 +1,29 @@
++"""Run without Torch in the benchmark RDKit identity runtime."""
++import sys,json,gzip,csv,itertools,importlib.util
++from pathlib import Path
++sys.path.insert(0,str(Path(__file__).resolve().parents[1]))
++from benchmark_io import chemistry,endpoint,sha256,write_json
++
++
++if __name__=='__main__':
++    adapter=chemistry('2026.03.1')
++    dataset=Path(sys.argv[1]);out=Path(sys.argv[2])
++    spec=importlib.util.spec_from_file_location('original_adapter',dataset/'r_only_adapter.py')
++    original=importlib.util.module_from_spec(spec);spec.loader.exec_module(original)
++    n=0
++    with gzip.open(dataset/'train.csv.gz','rt') as f:
++        for row in itertools.islice(csv.DictReader(f),200):
++            for side in ['R','P']:
++                s=row[side+'_unmapped_smiles']
++                expected=original.build_query_input(s)
++                normalized,key=endpoint(adapter,s)
++                assert normalized==expected['smiles'] and key==original.input_hash(expected)
++                n+=1
++    key=lambda s:endpoint(adapter,s)[1]
++    assert key('CC')==key('[CH3][CH3]')
++    assert key('C.C')!=key('C')
++    assert key('[13CH4]')!=key('C')
++    assert key('[CH3]')!=key('C')
++    write_json(out,{'status':'PASS','rdkit':'2026.03.1','actual_train_endpoints_compared':n,
++                   'original_adapter_sha256':sha256(dataset/'r_only_adapter.py'),
++                   'scope':'first 200 train rows, no held-out reads; includes equivalent-H and isotope/radical fixtures'})
+diff --git a/tests/gpu_pipeline.py b/tests/gpu_pipeline.py
+new file mode 100644
+index 0000000..cd1e295
+--- /dev/null
++++ b/tests/gpu_pipeline.py
+@@ -0,0 +1,73 @@
++"""GPU integration of actual train.py -> bound R-only predict.py -> scorer.
++Only synthetic data; fixture budgets deliberately short, never formal training.
++"""
++import sys
++from pathlib import Path
++sys.path.insert(0,str(Path(__file__).resolve().parents[1]))
++import json
++import torch
++from rdkit import rdBase
++import train,predict
++from benchmark_prepare import prepare
++from benchmark_binarize import encode
++from benchmark_score import score
++from benchmark_io import jsonl,sha256,write_json
++from test_benchmark_contracts import csv_file
++from utils.train_utils import set_seed
++
++
++def main(output):
++    assert torch.cuda.is_available()
++    torch.set_num_threads(4)
++    out=Path(output);out.mkdir(parents=True,exist_ok=False)
++    for s,pairs in {'train':[('CC','CO'),('CC','CC')],'val':[('O','CC'),('O','CO')]}.items():
++        csv_file(out/(s+'.csv'),pairs)
++    data=out/'export';prepare({s:out/(s+'.csv') for s in ['train','val']},data,rdBase.rdkitVersion,64,64)
++    encode(data,'train',out/'train');encode(data,'val',out/'val');encode(data,'val',out/'queries',queries=True)
++    args=train.get_train_parser().parse_args([
++        '--model=g2s_series_rel','--task=reaction_prediction','--representation_end=smiles',
++        '--mpn_type=dgat','--encoder_norm=','--encoder_skip_connection=',
++        '--encoder_positional_encoding=none','--encoder_emb_scale=sqrt',
++        '--attn_enc_num_layers=6','--decoder_num_layers=6','--dropout=0.3','--attn_dropout=0.3',
++        '--rel_pos=emb_only','--rel_pos_buckets=11','--max_relative_positions=4','--compute_graph_distance',
++        '--epoch=2','--max_steps=100','--lr=4','--accumulation_count=1','--save_iter=1','--eval_iter=100',
++        '--train_batch_size=4096','--valid_batch_size=4096','--predict_batch_size=4096',
++        '--beam_size=2','--predict_max_len=8','--num_workers=0',
++        '--vocab_file='+str(data/'vocab_smiles.txt'),'--train_bin='+str(out/'train/train.npz'),
++        '--valid_bin='+str(out/'val/val.npz'),'--save_dir='+str(out/'checkpoints')])
++    set_seed(args.seed);train.main(args)
++    checkpoints=sorted((out/'checkpoints').glob('*.pt'))
++    assert len(checkpoints)==2
++    ckpt=checkpoints[-1];state=torch.load(ckpt,map_location='cpu')
++    previous=torch.load(checkpoints[0],map_location='cpu')
++    assert any(not torch.equal(value,previous['state_dict'][name]) for name,value in state['state_dict'].items())
++    assert state['vocab_sha256']==sha256(data/'vocab_smiles.txt')
++    assert all(torch.isfinite(x).all() for x in state['state_dict'].values())
++    a=predict.get_predict_parser().parse_args(['--do_predict','--model=g2s_series_rel','--task=reaction_prediction',
++        '--load_from='+str(ckpt),'--test_bin='+str(out/'queries/queries.npz'),
++        '--query_manifest='+str(out/'queries/encoded_queries.jsonl'),
++        '--result_file='+str(out/'prediction.txt'),'--batch_type=tokens','--predict_batch_size=4096',
++        '--beam_size=5','--n_best=5','--predict_max_len=16'])
++    predict.main(a)
++    rows=list(jsonl(out/'prediction.txt.jsonl'));assert len(rows)==1
++    assert rows[0]['query_id']==next(jsonl(data/'val-queries.jsonl'))['query_id']
++    assert len(rows[0]['candidates'])==5
++    r=score(data/'val-gold.jsonl',out/'prediction.txt.jsonl',out/'scores.json',rdBase.rdkitVersion,(1,3,5),5,
++        export_manifest=data/'manifest.json',prediction_meta=out/'prediction.txt.meta.json')
++    assert r['counts']['queries']==1 and r['counts']['gold_labels']==2
++    try:predict.main(a)
++    except FileExistsError:pass
++    else:raise AssertionError('Existing output silently reused')
++    mapping=Path(a.query_manifest);original=mapping.read_text();mapping.write_text(original+'\n')
++    a.result_file=str(out/'tampered.txt')
++    try:predict.main(a)
++    except ValueError:pass
++    else:raise AssertionError('Tampered mapping accepted')
++    finally:mapping.write_text(original)
++    write_json(out/'acceptance.json',{'status':'PASS','device':torch.cuda.get_device_name(),
++        'fixture_sha256':sha256(__file__),'native_parameters_changed':True,
++        'training_updates':2,'native_checkpoints':2,'unique_R':1,'gold_labels':2,'raw_candidates':5,
++        'scope':'synthetic GPU train/predict/scorer integration, not accuracy or full-data acceptance'})
++
++
++if __name__=='__main__':main(sys.argv[1])
+diff --git a/tests/test_benchmark_contracts.py b/tests/test_benchmark_contracts.py
+new file mode 100644
+index 0000000..4bb059c
+--- /dev/null
++++ b/tests/test_benchmark_contracts.py
+@@ -0,0 +1,152 @@
++import csv
++import json
++import tempfile
++import unittest
++from pathlib import Path
++import numpy as np
++from rdkit import rdBase
++import preprocess
++from benchmark_io import chemistry, endpoint, prediction_record, tokens, jsonl
++from benchmark_prepare import prepare
++from benchmark_binarize import encode
++from benchmark_score import score
++from utils.data_utils import canonicalize_smiles, get_graph_features_from_smi, load_vocab, make_vocab, tokenize_smiles
++
++
++def csv_file(path, pairs):
++    with open(path,'w') as f:
++        w=csv.DictWriter(f,fieldnames=['sample_id','R_unmapped_smiles','P_unmapped_smiles']);w.writeheader()
++        for i,(r,p) in enumerate(pairs):w.writerow({'sample_id':str(i),'R_unmapped_smiles':r,'P_unmapped_smiles':p})
++
++
++class Contracts(unittest.TestCase):
++    def setUp(self):
++        self.tmp=tempfile.TemporaryDirectory();self.p=Path(self.tmp.name)
++        self.v={'_PAD':0,'_UNK':1,'_SOS':2,'_EOS':3,'C':4,'O':5}
++        self.adapter=chemistry(rdBase.rdkitVersion)
++    def tearDown(self): self.tmp.cleanup()
++    def test_missing_vocab_never_falls_back(self):
++        with self.assertRaises(FileNotFoundError):load_vocab(str(self.p/'absent'))
++    def test_native_preprocess_vocab_is_train_only(self):
++        for split,text in [('train','C C'),('val','N'),('test','O')]:
++            (self.p/split).write_text(text+'\n')
++        args=preprocess.get_preprocess_parser().parse_args([
++            '--model=g2s_series_rel','--representation_start=smiles','--representation_end=smiles',
++            '--train_src='+str(self.p/'train'),'--train_tgt='+str(self.p/'train'),
++            '--val_src='+str(self.p/'val'),'--val_tgt='+str(self.p/'val'),
++            '--test_src='+str(self.p/'test'),'--test_tgt='+str(self.p/'test'),
++            '--preprocess_output_path='+str(self.p/'native'),'--make_vocab_only'])
++        with self.assertRaises(SystemExit):preprocess.preprocess_main(args)
++        v=load_vocab(str(self.p/'native/vocab_smiles.txt'))
++        self.assertIn('C',v);self.assertNotIn('N',v);self.assertNotIn('O',v)
++    def test_duplicate_vocab_rejected(self):
++        f=self.p/'v';f.write_text('_PAD\n_UNK\n_SOS\n_EOS\nC\nC\n')
++        with self.assertRaises(ValueError):load_vocab(str(f))
++    def test_no_silent_truncation(self):
++        with self.assertRaises(ValueError):preprocess.get_token_ids(['C']*4,self.v,4)
++        self.assertEqual(preprocess.get_token_ids(['C']*3,self.v,4),([4,4,4,3],4))
++    def test_oov_is_explicit(self):
++        with self.assertRaises(KeyError):preprocess.get_token_ids(['N'],self.v,4)
++    def test_empty_source_both_paths(self):
++        preprocess.G_vocab=self.v
++        with self.assertRaises(ValueError):preprocess.get_seq_features_from_line((0,'','C',4,4))
++        with self.assertRaises(ValueError):get_graph_features_from_smi((0,'',False))
++    def test_invalid_graph_rejected(self):
++        with self.assertRaises(ValueError):get_graph_features_from_smi((0,'not_smiles',False))
++    def test_small_endpoint_not_CC(self):
++        self.assertEqual(canonicalize_smiles('[Na+]'),'[Na+]')
++        self.assertEqual(canonicalize_smiles('O'),'O')
++    def test_zero_edge_shapes(self):
++        for s in ['[Na+]','[CH3].[CH3]','[Na+].[Cl-]']:
++            f=get_graph_features_from_smi((0,s,False));self.assertEqual(f[6].shape,(0,11));self.assertEqual(f[9].shape,(0,11))
++    def test_mismatched_rows_and_empty_true_target(self):
++        preprocess.G_vocab=self.v
++        src=self.p/'s';tgt=self.p/'t';src.write_text('C C\nC C\n');tgt.write_text('C C\n')
++        with self.assertRaises(ValueError):preprocess.binarize_g2s(str(src),str(tgt),'x',str(self.p),8,8)
++        src.write_text('C C\n');tgt.write_text('\n')
++        with self.assertRaises(ValueError):preprocess.binarize_g2s(str(src),str(tgt),'x',str(self.p),8,8)
++    def test_dummy_is_explicit_EOS_only(self):
++        preprocess.G_vocab=self.v;src=self.p/'s';tgt=self.p/'t';src.write_text('C C\n');tgt.write_text('\n')
++        preprocess.binarize_g2s(str(src),str(tgt),'x',str(self.p),8,1,allow_dummy_target=True)
++        with np.load(self.p/'x.npz') as d:self.assertEqual(d['tgt_token_ids'].tolist(),[[3]])
++    def test_eos_and_length_boundary(self):
++        vs=list(self.v)
++        self.assertEqual(prediction_record([4,4,5],-1,vs,3,3)['raw_smiles'],'CCO')
++        c=prediction_record([4,4,3],-1,vs,3,3);self.assertEqual(c['raw_smiles'],'CC');self.assertTrue(c['ended_with_eos'])
++        self.assertEqual(prediction_record([],float('nan'),vs,3,3)['score'],None)
++        self.assertFalse(prediction_record([99],0,vs,3,3)['valid_token_ids'])
++    def test_complete_graph_identity(self):
++        key=lambda s:endpoint(self.adapter,s)[1]
++        self.assertEqual(key('CC'),key('[CH3][CH3]'))
++        self.assertNotEqual(key('C.C'),key('C'))
++        self.assertEqual(key('O.C'),key('C.O'))
++        self.assertNotEqual(key('[13CH4]'),key('C'))
++        self.assertNotEqual(key('[CH3]'),key('C'))
++        self.assertNotEqual(key('[NH4+]'),key('N'))
++        with self.assertRaises(ValueError):key('')
++    def test_tokenizer_matches_upstream(self):
++        for s in ['CC','[13CH3].[CH3]','[Na+].[Cl-]','C1=CC=CC=C1']:
++            self.assertEqual(' '.join(tokens(s)),tokenize_smiles(s))
++    def fixture(self):
++        for split,rows in {'train':[('CC','CO'),('CC','CC')],'val':[('O','CC'),('O','CO')],'test':[('[Na+]','CC')]}.items():csv_file(self.p/(split+'.csv'),rows)
++        out=self.p/'export'
++        prepare({s:self.p/(s+'.csv') for s in ['train','val','test']},out,rdBase.rdkitVersion,64,64)
++        return out
++    def test_train_vocab_queries_and_oov_preservation(self):
++        out=self.fixture();v=load_vocab(str(out/'vocab_smiles.txt'));self.assertNotIn('[Na+]',v)
++        self.assertEqual(len(list(jsonl(out/'val-queries.jsonl'))),1)
++        self.assertEqual(len(next(jsonl(out/'val-gold.jsonl'))['P']),2)
++        encode(out,'val',self.p/'valbin',queries=True)
++        with np.load(self.p/'valbin/queries.npz') as d:self.assertTrue(np.all(d['tgt_token_ids']==v['_EOS']))
++        encode(out,'test',self.p/'testbin',queries=True)
++        self.assertEqual(next(jsonl(self.p/'testbin/query_status.jsonl'))['status'],'unencodable')
++        self.assertEqual(len(list(jsonl(out/'test-gold.jsonl'))),1)
++        self.assertFalse((self.p/'testbin/queries.npz').exists())
++        encode(out,'test',self.p/'testunk',queries=True,allow_source_unk=True)
++        self.assertTrue((self.p/'testunk/queries.npz').exists())
++    def test_changed_export_rejected(self):
++        out=self.fixture();(out/'src-train.txt').write_text('C C\n')
++        with self.assertRaises(ValueError):encode(out,'train',self.p/'bin')
++    def test_cross_split_query_leak_rejected(self):
++        csv_file(self.p/'tr',[('CC','O')]);csv_file(self.p/'va',[('CC','N')])
++        with self.assertRaises(ValueError):prepare({'train':self.p/'tr','val':self.p/'va'},self.p/'out',rdBase.rdkitVersion)
++        self.assertFalse((self.p/'out/READY').exists())
++    def test_empty_endpoint_and_train_overlength_fail(self):
++        csv_file(self.p/'tr',[('','CC')])
++        with self.assertRaises(ValueError):prepare({'train':self.p/'tr'},self.p/'bad',rdBase.rdkitVersion)
++        self.assertTrue((self.p/'bad/failure.json').exists())
++        csv_file(self.p/'tr',[('CCC','CC')])
++        with self.assertRaises(ValueError):prepare({'train':self.p/'tr'},self.p/'long',rdBase.rdkitVersion,2,2)
++    def test_training_P_cannot_be_heldout_query(self):
++        csv_file(self.p/'tr',[('CC','O')]);csv_file(self.p/'va',[('O','N')])
++        with self.assertRaises(ValueError):prepare({'train':self.p/'tr','val':self.p/'va'},self.p/'out',rdBase.rdkitVersion)
++    def test_multilabel_CC_duplicates_invalid_and_missing(self):
++        gold=self.p/'gold';pred=self.p/'pred'
++        gold.write_text(json.dumps({'query_id':'q1','P':['CC','CO']})+'\n'+json.dumps({'query_id':'q2','P':['CC.O']})+'\n')
++        cs=[]
++        for i,(s,eos) in enumerate([('CC',True),('[CH3][CH3]',True),('invalid',True),('CO',True),('CO',False)],1):
++            cs.append({'raw_rank':i,'raw_smiles':s,'ended_with_eos':eos,'score':-i})
++        pred.write_text(json.dumps({'query_id':'q1','candidates':cs})+'\n')
++        r=score(gold,pred,self.p/'score',rdBase.rdkitVersion,(1,2),5)
++        self.assertEqual(r['metrics']['1']['MacroRecall'],.25)
++        self.assertAlmostEqual(r['metrics']['2']['MicroRecall'],2/3)
++        self.assertEqual(r['metrics']['2']['Hit'],.5)
++        self.assertEqual(r['counts']['missing_queries'],1);self.assertEqual(r['counts']['duplicate_candidates'],1)
++        with self.assertRaises(FileExistsError):score(gold,pred,self.p/'score',rdBase.rdkitVersion,(1,),5)
++    def test_unknown_or_duplicate_query_rejected(self):
++        g=self.p/'g';r=self.p/'r';g.write_text('{"query_id":"q","P":["CC"]}\n')
++        r.write_text('{"query_id":"extra","candidates":[]}\n')
++        with self.assertRaises(ValueError):score(g,r,self.p/'o',rdBase.rdkitVersion,(1,),1)
++        r.write_text('{"query_id":"q","candidates":[]}\n'*2)
++        with self.assertRaises(ValueError):score(g,r,self.p/'o2',rdBase.rdkitVersion,(1,),1)
++    def test_runtime_pin_and_K_budget(self):
++        with self.assertRaises(ValueError):chemistry('not-installed')
++        with self.assertRaises(ValueError):score('unused','unused',self.p/'o',rdBase.rdkitVersion,(2,),1)
++    def test_absent_inference_keeps_full_denominator(self):
++        g=self.p/'g';r=self.p/'r';g.write_text('{"query_id":"q","P":["CC","CO"]}\n');r.write_text('')
++        result=score(g,r,self.p/'o',rdBase.rdkitVersion,(1,),1,missing_inference_reason='unencodable inputs')
++        self.assertEqual(result['counts']['queries'],1);self.assertEqual(result['counts']['gold_labels'],2)
++        self.assertEqual(result['metrics']['1']['MacroRecall'],0);self.assertEqual(result['inference_status'],'absent')
++
++
++if __name__=='__main__':unittest.main()
+diff --git a/train.py b/train.py
+index 01ee037..018fedc 100644
+--- a/train.py
++++ b/train.py
+@@ -1,4 +1,5 @@
+ import argparse
++from benchmark_io import sha256
+ import logging
+ import numpy as np
+ import os
+@@ -32,6 +33,7 @@ def main(args):
+     if not os.path.exists(args.vocab_file):
+         raise ValueError(f"Vocab file {args.vocab_file} not found!")
+     vocab = load_vocab(args.vocab_file)
++    vocab_digest = sha256(args.vocab_file)
+     vocab_tokens = [k for k, v in sorted(vocab.items(), key=lambda tup: tup[1])]
+ 
+     # initialization ----------------- model
+@@ -55,6 +57,8 @@ def main(args):
+ 
+     if args.load_from:
+         state = torch.load(args.load_from)
++        if state.get("vocab_sha256") and state["vocab_sha256"] != vocab_digest:
++            raise ValueError("Checkpoint vocabulary hash mismatch")
+         pretrain_args = state["args"]
+         pretrain_state_dict = state["state_dict"]
+         model.load_state_dict(pretrain_state_dict)
+@@ -272,6 +276,7 @@ def main(args):
+ 
+                 state = {
+                     "args": args,
++                    "vocab_sha256": vocab_digest,
+                     "state_dict": model.state_dict()
+                 }
+ 
+diff --git a/utils/data_utils.py b/utils/data_utils.py
+index 03099c0..3457144 100644
+--- a/utils/data_utils.py
++++ b/utils/data_utils.py
+@@ -32,7 +32,7 @@ def tokenize_smiles(smi: str) -> str:
+     return " ".join(tokens)
+ 
+ 
+-def canonicalize_smiles(smiles, remove_atom_number=False, trim=True, suppress_warning=False):
++def canonicalize_smiles(smiles, remove_atom_number=False, trim=False, suppress_warning=False):
+     cano_smiles = ""
+ 
+     mol = Chem.MolFromSmiles(smiles)
+@@ -542,7 +542,11 @@ class G2SDataset(Dataset):
+ 
+ 
+ def get_graph_from_smiles(smi: str):
++    if not smi.strip():
++        raise ValueError("Empty source SMILES")
+     mol = Chem.MolFromSmiles(smi)
++    if mol is None or mol.GetNumAtoms() == 0:
++        raise ValueError("Invalid source SMILES: " + smi)
+     rxn_graph = RxnGraph(reac_mol=mol)
+ 
+     return rxn_graph
+@@ -559,9 +563,12 @@ def get_graph_features_from_smi(_args):
+     edge_dict = {}
+ 
+     if not smi.strip():
+-        smi = "CC"          # hardcode to ignore
++        raise ValueError(f"Empty source SMILES at row {i+1}")
+ 
+-    graph = get_graph_from_smiles(smi).reac_mol
++    try:
++        graph = get_graph_from_smiles(smi).reac_mol
++    except ValueError as exc:
++        raise ValueError(f"Source row {i+1}: {exc}") from exc
+ 
+     mol = graph.mol
+     assert mol.GetNumAtoms() == len(graph.G_dir)
+@@ -613,10 +620,10 @@ def get_graph_features_from_smi(_args):
+     b_scopes_lens = b_scopes.shape[0]
+     a_features = np.array(atom_features, dtype=np.int32)
+     a_features_lens = a_features.shape[0]
+-    b_features = np.array(bond_features, dtype=np.int32)
++    b_features = np.array(bond_features, dtype=np.int32).reshape(len(bond_features), 2 + BOND_FDIM)
+     b_features_lens = b_features.shape[0]
+     a_graphs = np.array(a_graphs, dtype=np.int32)
+-    b_graphs = np.array(b_graphs, dtype=np.int32)
++    b_graphs = np.array(b_graphs, dtype=np.int32).reshape(len(b_graphs), 11)
+ 
+     return a_scopes, a_scopes_lens, b_scopes, b_scopes_lens, \
+         a_features, a_features_lens, b_features, b_features_lens, a_graphs, b_graphs
+@@ -795,15 +802,18 @@ def load_vocab(vocab_file: str) -> Dict[str, int]:
+     if os.path.exists(vocab_file):
+         logging.info(f"Loading vocab from {vocab_file}")
+     else:
+-        vocab_file = "./preprocessed/default_vocab_smiles.txt"
+-        logging.info(f"Vocab file invalid, loading default vocab from {vocab_file}")
++        raise FileNotFoundError(f"Vocabulary must exist: {vocab_file}")
+ 
+     vocab = {}
+     with open(vocab_file, "r") as f:
+         for i, line in enumerate(f):
+             token = line.strip().split("\t")[0]
++            if not token or token in vocab:
++                raise ValueError(f"Empty/duplicate vocabulary token at line {i+1}")
+             vocab[token] = i
+ 
++    if not {"_PAD", "_UNK", "_SOS", "_EOS"}.issubset(vocab):
++        raise ValueError("Vocabulary lacks required special tokens")
+     return vocab
+ 
+ 

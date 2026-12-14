@@ -1,0 +1,107 @@
+FlowER QMER-7 全过程参数记录（2026-10-28 冻结）
+
+A. 最终用于 benchmark 的模型与全量训练
+名称：FlowER + initial-R condition；基于 upstream 2.0.0 oldData-large。
+模型：encoder layers=12；emb_dim=256；heads=32；FFN=2048；post_processing_layers=1；
+dropout=0；attention dropout=0；rel_pos=emb_only；shared_attention_layer=0。
+RBF：low=0、high=18、gap=0.1，共180特征；固定初始R的RBF经180→256无bias线性投影加入关系嵌入。
+新投影权重初始化为0；其余多维可训练参数沿用 Xavier uniform；新参数46080；总参数16293915（原版16247835）。
+flow sigma=0.15；每个反应随机t~Uniform(0,1)；噪声和路径保持原版实现。
+BE padding=-30；原版元素词表和矩阵表示不变。没有改为反应方向分类标签。
+训练目标：mask后的BE矩阵平方误差求和，再除以反应数；不是按有效矩阵元素数平均的MSE。
+原版 x0_sample 和 conditional path 各自取噪声的行为保留，没有改配对噪声。
+
+输入：train=2814738标签行 /650227唯一R；val=351841行 /72230唯一R。
+从头训练；seed=20261026；resume=False；load_from=''；100 epochs；max_steps=3000000保护上限。
+实际每epoch8328 updates，总832800；同一R的不同标签作为训练行，未做R均衡加权。
+batch_type=tokens_sum；train budget=8192；val/test budget=4096；accumulation=1；1 GPU/1 node。
+该预算约束2*batch最大原子数*反应数，不是8192个反应；实际平均337.9848703反应/训练batch。
+长度排序并按bucket=1000局部打乱；训练DistributedSampler shuffle=True，其默认seed=0并逐epoch set_epoch。
+数据workers=4；解析Pool上限16；pin_memory=True；non_blocking转移=True。
+OMP_NUM_THREADS=MKL_NUM_THREADS=OPENBLAS_NUM_THREADS=1。
+优化器AdamW；beta1=0.9，beta2=0.998；eps=1e-9；weight_decay=0.01；clip_norm=200。
+Noam base_lr=7.071067811865475e-5；warmup=15000 updates；model_size=256。
+调度倍率=256^(-0.5)*min(step^(-0.5),step*15000^(-1.5))*10000，step遵循保留的NoamLR实现。
+调用顺序optimizer.step→scheduler.step；峰值lr=3.6084391824351607e-4。
+FP32；未使用AMP/GradScaler；未显式修改TF32标志（不能据此宣称TF32明确关闭）。
+训练cudnn.benchmark=False；set_seed设置cudnn.deterministic=True；不承诺跨机器/版本逐位相同。
+日志每100 updates；每15000 updates验证/保存；验证抽50个shuffle batch，每标签行16个样本（SCALE=4）。
+原生验证基于行级任意命中，不复用每个R的统一候选，不等于最终分组指标，也不是val loss。
+保留全部55周期checkpoint，正常100epochs结束额外last.pt；每份包含模型/优化器/调度器。
+ckpt内args仅为settings.Args类引用，非冻结参数对象；应以此文档、有效环境和TRAINING_PLAN为准。
+最终指标选用825000步（model.825000_54.pt），不使用last.pt，不做test驱动的模型选择。
+
+B. 相对原版oldData-large全量训练的变化
+原版→最终：train budget4096→8192；base_lr1e-4→1e-4/sqrt(2)；warmup30000→15000；
+save/eval30000→15000；模型新增初始R投影；100epochs和AdamW/betas/decay/clip/FP32不变。
+保持峰值lr、近似按已见样本数的调度尺度；并不等价于原优化轨迹（Adam更新次数、衰减次数发生变化）。
+上游默认NUM_WORKERS=16，项目实际全量运行环境统一设4；解析工作数最终明确限制16。
+原版目标100epochs约1668600更新；原生周期轮转可能删旧ckpt；最终改为全部保留并补last。
+无修改flow损失、decoder、守恒过滤、ODE方法或Adam算法。
+
+C. 最终test及component_test推理（相同设置）
+ckpt=825000；SHA256=62f4f320ac18f087f17bd56a04939bd0d5d8b64afbb3900e94f0034947f3cf7b。
+每个唯一R仅生成一次，50个原始随机样本；所有标签行和K共享同一候选列表。
+50不是50个不同产物；无额外采样补足K；保留自环；K=[1,3,5,10,20,30,50]。
+同一R的代表mapped SMILES取CSV首次出现；查询顺序沿用queries.jsonl.gz；不根据标签重排候选。
+R-only接口用R>>R占位，真实P标签只交给CPU评分；初始R在全部ODE函数调用中固定。
+chunk_size=500唯一R；test145块、component203块；seed_base=20261027；每块seed=base+chunk_index。
+每块重设Python random、NumPy、torch CPU/CUDA seed。块划分和顺序属于复现参数，不可任意变动。
+model.eval + no_grad；FP32；1GPU；token budget4096；workers4；每块ReactionDataset parallel=False顺序解析。
+ODE=torchdiffeq.odeint_adjoint；method=dopri5；atol=rtol=1e-4；t_span=[0,1]；adjoint_params=()。
+这是一次反应转化的自适应ODE，不是一次固定Euler更新；内部步数/NFE自适应。
+推理cudnn.benchmark=True；无显式TF32覆盖；sigma=0.15；无温度或额外噪声调参。
+原版内部大矩阵阈值B*n*n > 15*130*130时分两段，否则1段；本批小分子不会触发该阈值。
+beam_search禁用；beam_size=5、nbest=3、max_depth=15为Args残留默认，全部不生效。
+SCALE=1后infer显式覆盖sample_size=50；不是默认64样本。
+原版离散化rounding/redistribution及对称/守恒过滤不变。
+有效候选结构去重后按频次降序、规范SMILES升序打破平局；严格取前K，不扩展并列。
+原生decoder拒绝的样本被原生流程过滤；额外无法重新解析的序列作为非命中占位保留频次/排名，按原字符串去重。
+匹配清除atom map和立体信息；保留显式H、同位素、形式电荷、自由基；比较完整断开产物集合。
+规范SMILES+精确Kekule图比较fallback；同构maxMatches=10000；不做互变异构体/共振归一化，不只取最大产物片段。
+CPU score_watch并发6；轮询5秒；仅影响完成时间，不改变评分结果。
+原始test后处理在RDKit2024.03.3/Python3.12.10恢复；GPU为Python3.10.20，同版RDKit；整数命中独立复算一致。
+
+指标：d_i=该R已知唯一P数；h_i(K)=该R前K去重候选命中的唯一P数。
+Hit=mean(h>0)，上界1。
+Recall=mean(h/d)，上界mean(min(K,d)/d)。
+Acc=sum(h)/sum(d)，上界sum(min(K,d))/sum(d)；这是标签级micro recall式定义，不是常见分类accuracy。
+AllKnown=mean(h=d)，上界mean(d<=K)。
+上界是K和标签度数的结构理论上界，不承诺50次随机采样可达到；空候选R仍进入分母。
+test：72232 R /351846标签 /3611600原始样本。
+component_test：101224 R /457180标签 /5061200原始样本；只用于训练后独立评测。
+最终只有这组训练seed与采样seed日程，没有多seed置信区间。
+
+D. 此前原版全量基线及诊断实验（不混入最终模型结果）
+1) 原版oldData-large全量：上述原版参数，batch4096/base_lr1e-4/warmup30000/save-eval30000，100epochs。
+   原始train.py虽导入set_seed但入口未调用；不能追认一个固定全局随机seed。该次不保证随机轨迹可重放。
+   原作业984400步附近NCCL ALLREDUCE超时失败，不能确定是低利用率回收。
+   恢复960000权重、优化器、调度器；resume=True，max_steps=1668599（更新前total_step>max_steps退出），
+   完成累计1668600更新；epoch=100仅宽松上限。恢复的数据/RNG轨迹改变，用户已接受。
+   最末持久周期权重1650000，未自动保存1668600；不可将这两者混淆。
+2) 原版test随机100唯一R：1500000步ckpt；抽样/生成seed20261026；64 samples/R；budget4096；
+   K=1,3,5,10,20,50,64；同样每R共享候选；一次反应ODE，无beam。
+3) 原版train/val各100R和早期ckpt诊断：1500000及30000/60000/120000/300000；64samples/R。
+   train/val抽样和生成seed均20261026；teacher-forcing t取Uniform(0,1)时seed为20261026/27/28，
+   固定t=0/0.25/0.5/0.75/1时seed20261026；每组前4个R做R>>R与R>>P接口控制，seed20261026。
+   早期ckpt各自的生成设置以归档PLAN/脚本为准；这些诊断不是最终benchmark。
+4) 双向目标smoke：8对反应，独立化学式；每arm8192重复标签行；forward / bidirectional；
+   seeds20261026与20261027；原版oldData-large；3000更新后扩展至6000，扩展恢复时重置seed，不能称6000连续轨迹。
+   64samples/R；初期评测0/1000/3000，扩展评测6000；是训练样本记忆对照，不是外推评测。
+5) 初始R条件smoke：相同8对、8192行、bidirectional；2 seeds同上；连续6000updates；
+   其余原版4096/1e-4/warmup30000；64samples/R；eval0/1000/3000/6000。
+6) 吞吐探测：原版4096/workers4，对照工程4096/4、8192/4、16384/8、32768/8。
+   每case先20步预热后实测60秒；这里20是吞吐预热步数，不是Noam warmup。
+   最终8192/4短测75.7%平均利用率约6883反应/秒，不当作全程利用率保证。
+
+E. 环境与溯源
+H10080GB，单卡，20CPU，200GiB；flower:20260326镜像；Python3.10.20；torch2.4.0+cu121；
+NumPy1.26.4；RDKit2024.03.3；torchdiffeq0.2.4；iteround1.0.4；networkx3.3；matplotlib3.9.1。
+完整环境参考requirements.txt及provenance/gpu_pip_freeze.txt（早期同镜像探测的快照，非每次运行重采集）。
+未记录镜像内容digest、所有宿主驱动细节或RNG checkpoint；镜像tag可变，版本号相同也不能保证逐位复现。
+configs/effective_environment.json为最终训练所有覆盖后有效环境；settings.py保留上游默认，不能单独当作最终配置。
+provenance/history_index.json索引每次原始配置/脚本及SHA。历史计划中not_submitted等字段为提交前快照，
+实际完成以TRAINING_COMPLETED/EVALUATION_COMPLETED和reports/FINAL_AUDIT.json为准。
+
+全部解析后的Args字段另存configs/resolved_training_args.json和resolved_evaluation_args.json。
+训练默认与推理时不生效的lr/warmup已分别注明，不能将其混为训练配置。

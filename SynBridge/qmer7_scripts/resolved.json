@@ -1,0 +1,100 @@
+{
+  "commit": "9120fefd3ba9e5e9671d1deb5bbd070f52981754",
+  "config": {
+    "name": "vaedifm_uspto50k_forward",
+    "version": "vaedifm_uspto50k_forward",
+    "chem": {
+      "reaction_data_dir": "./data/uspto50k",
+      "reaction_file_tag": "data",
+      "file_type": "pickle"
+    },
+    "data": {
+      "train_transforms": [
+        {
+          "type": "random_permute",
+          "attr_name": "elements"
+        }
+      ]
+    },
+    "model": {
+      "name": "vaedifm_uniform",
+      "flow": {
+        "kappa": {
+          "type": "linear"
+        },
+        "sigma": {
+          "type": "sqrtsquare",
+          "max": 1.0
+        }
+      },
+      "mol_encoder": {
+        "nlayer": 6,
+        "dim": 256,
+        "ntoken": 192,
+        "nhead": 8,
+        "dropout": 0.1
+      },
+      "merge_encoder": {
+        "nlayer": 6,
+        "dim": 256,
+        "nhead": 8,
+        "dropout": 0.1
+      },
+      "vae_decoder": {
+        "nlayer": 12,
+        "dim": 256,
+        "nhead": 8,
+        "dropout": 0.1,
+        "out_logits": 4,
+        "pred_diff": false
+      },
+      "decoder_only": true
+    },
+    "schedule_sampler": {
+      "name": "continuous-uniform"
+    },
+    "train": {
+      "mode": "forward",
+      "loss_weights": {
+        "bond": 1.0,
+        "aroma": 1.0,
+        "charge": 1.0,
+        "element": 0.0
+      },
+      "max_iters": 400000,
+      "val_freq": 5486,
+      "max_grad_norm": 5.0,
+      "optimizer": {
+        "type": "adamw",
+        "lr": 0.0001,
+        "weight_decay": 0,
+        "beta1": 0.9,
+        "beta2": 0.999
+      },
+      "scheduler": {
+        "type": "cosine",
+        "T_max": 400000,
+        "eta_min": 1e-06,
+        "warmup_steps": 2000
+      },
+      "seed": 2025,
+      "batch_size": 512,
+      "num_workers": 8,
+      "devices": 8,
+      "num_nodes": 1,
+      "num_sanity_val_steps": 1,
+      "log_dir": "./logs",
+      "resume": null,
+      "wandb_project": null,
+      "sample_num": 1,
+      "sample_steps": 100
+    }
+  },
+  "seed": 2025,
+  "cache": "2d9c2a2a07e93bfa072cf6232eef8e3f183286ebf29bf7ab615f917ab42546a6",
+  "subset": "a8608a19cd254b18bed83afab56f9dc4023152a67ac042572d20ffb129fe3ef6",
+  "script": "88c5757455f36b6012d18ee2108bab27bb622f4b60e014f05714272cbbd3698b",
+  "world": 8,
+  "physical_batch": 64,
+  "epochs": 200
+}
